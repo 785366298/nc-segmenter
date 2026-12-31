@@ -20,7 +20,6 @@ var (
 	create       = user.NewProc("CreateWindowExW")
 	send         = user.NewProc("SendMessageW")
 	show         = user.NewProc("ShowWindow")
-	move         = user.NewProc("MoveWindow")
 	setText      = user.NewProc("SetWindowTextW")
 	getText      = user.NewProc("GetWindowTextW")
 	drawText     = user.NewProc("DrawTextW")
@@ -33,7 +32,6 @@ var (
 	openFile     = syscall.NewLazyDLL("comdlg32.dll").NewProc("GetOpenFileNameW")
 )
 
-type rect struct{ l, t, r, b int32 }
 type point struct{ x, y int32 }
 type message struct {
 	hwnd    uintptr
@@ -167,19 +165,13 @@ func display(s string) string {
 }
 func brush(color uintptr) uintptr { r, _, _ := newBrush.Call(color); return r }
 func font(size int, weight uintptr) uintptr {
-	r, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(-size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u("Microsoft YaHei UI"))))
+	r, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(-size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u(uiFont))))
 	return r
 }
-func line(dc, face, color uintptr, r rect, s string) {
-	selectObject.Call(dc, face)
-	setColor.Call(dc, color)
-	drawText.Call(dc, uintptr(unsafe.Pointer(u(s))), 0xffffffff, uintptr(unsafe.Pointer(&r)), 0x8000|0x800|0x20|0x4)
-}
-func child(owner, instance uintptr, id int, kind, title string, style, face uintptr) uintptr {
-	h, _, err := create.Call(0, uintptr(unsafe.Pointer(u(kind))), uintptr(unsafe.Pointer(u(title))), 0x40000000|0x10000000|style, 0, 0, 10, 10, owner, uintptr(id), instance, 0)
+func child(owner, instance uintptr, id int, kind, title string, style uintptr) uintptr {
+	h, _, err := create.Call(0, uintptr(unsafe.Pointer(u(kind))), uintptr(unsafe.Pointer(u(title))), 0x40000000|style, 0, 0, 10, 10, owner, uintptr(id), instance, 0)
 	if h == 0 {
 		panic(fmt.Sprintf("创建 %s 失败 %v", kind, err))
 	}
-	msg(h, 0x30, face, 1)
 	return h
 }

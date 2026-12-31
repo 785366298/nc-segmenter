@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const Version = "v1.0.1"
+
 type Selection struct {
 	Program *Program
 	Numbers []int // one-based; input order never reorders tools
@@ -48,7 +50,7 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 			return nil, fmt.Errorf("每份输入须勾选至少一段")
 		}
 		if p.structural != "" {
-			return nil, fmt.Errorf("%s", p.structural)
+			return nil, fmt.Errorf("%s %s", p.name, p.structural)
 		}
 		if selected[p] {
 			return nil, fmt.Errorf("同一程序请一次选完，按原序导出")
@@ -76,13 +78,16 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 			if !chosen[s.Number] {
 				continue
 			}
+			if s.resumeError != "" && (!o.Merge || !chosen[s.Number-1]) {
+				return nil, fmt.Errorf("%s %s", p.name, s.resumeError)
+			}
 			if s.End.SafeZ == "" {
 				return nil, fmt.Errorf("请先填写安全 Z 并复核单位及其对应的坐标系")
 			}
 			if o.Renumber {
-				for _, l := range p.lines[s.First-1 : s.Last] {
+				for i, l := range p.lines[s.First-1 : s.Last] {
 					if l.Macro || l.Sub || l.Bad {
-						return nil, fmt.Errorf("含宏、子程序或异常行，不允许重排行号")
+						return nil, fmt.Errorf("%s L%d 含宏、子程序或异常行，不允许重排行号", p.name, s.First+i)
 					}
 				}
 			}
@@ -149,6 +154,9 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 		base := strings.TrimSuffix(v.p.name, filepath.Ext(v.p.name))
 		parts := []part{v}
 		suffix := fmt.Sprintf("_%02d_T%02d", v.s.Number, v.s.Tool)
+		if v.s.Tool <= 0 {
+			suffix = fmt.Sprintf("_%02d_刀号待定", v.s.Number)
+		}
 		if o.Merge {
 			parts = all
 			suffix = "_合并_01"
@@ -186,7 +194,7 @@ func (t Ticket) Write(confirm, acceptRisk bool) ([]string, error) {
 		hashes[out.Name] = fmt.Sprintf("%x", sha256.Sum256([]byte(out.Content)))
 	}
 	log, err := json.MarshalIndent(map[string]any{
-		"version": "v1.0", "approved_utc": time.Now().UTC(), "preview_confirmed": true, "risk_accepted": p.risky && acceptRisk,
+		"version": Version, "approved_utc": time.Now().UTC(), "preview_confirmed": true, "risk_accepted": p.risky && acceptRisk,
 		"review": p.review, "sha256": hashes,
 	}, "", "  ")
 	if err != nil {

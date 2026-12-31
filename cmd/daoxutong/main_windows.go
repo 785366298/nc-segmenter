@@ -60,7 +60,7 @@ func (a *window) init() {
 		a.controls[id] = child(a.main, a.instance, id, class, title, style, face)
 	}
 	btn := func(id int, title string) { add(id, "BUTTON", title, 0x10000, a.normal) }
-	add(titleID, "STATIC", "刀序通   /   NC Segmenter   v1.0", 0, a.large)
+	add(titleID, "STATIC", "刀序通   /   NC Segmenter   "+nc.Version, 0, a.large)
 	add(subtitleID, "STATIC", "按刀分段    ·    顺序合并    ·    离线处理", 0, a.normal)
 	btn(openID, "＋ 追加文件")
 	btn(clearID, "清空")
@@ -187,7 +187,7 @@ func (a *window) draw(d *drawItem) {
 	r.r -= 8
 	r.t += 4
 	r.b = r.t + 26
-	line(d.dc, a.bold, ink, r, fmt.Sprintf("%s   段%02d     T%02d  第%d次%s    %s", mark, c.Number, c.Tool, c.Occurrence, tag, display(c.Operation)))
+	line(d.dc, a.bold, ink, r, fmt.Sprintf("%s   段%02d     %s%s    %s", mark, c.Number, c.ToolLabel(), tag, display(c.Operation)))
 	r.t += 26
 	r.b += 26
 	line(d.dc, a.normal, sub, r, fmt.Sprintf("       %d 行     ·     %s     ·     最深 Z   %s", c.Last-c.First+1, c.TimeText(), c.ZText()))
@@ -385,7 +385,7 @@ func main() {
 	if ok, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&cls))); ok == 0 {
 		panic(err)
 	}
-	h, _, err := create.Call(0, uintptr(unsafe.Pointer(cls.className)), uintptr(unsafe.Pointer(u("刀序通  ·  NC Segmenter  v1.0"))), 0xcf0000|0x2000000, 0x80000000, 0x80000000, 1120, 756, 0, 0, app.instance, 0)
+	h, _, err := create.Call(0, uintptr(unsafe.Pointer(cls.className)), uintptr(unsafe.Pointer(u("刀序通  ·  NC Segmenter  "+nc.Version))), 0xcf0000|0x2000000, 0x80000000, 0x80000000, 1120, 756, 0, 0, app.instance, 0)
 	if h == 0 {
 		panic(err)
 	}

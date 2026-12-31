@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"nc-segmenter/nc"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -100,7 +101,7 @@ func u(s string) *uint16 {
 	return v
 }
 func box(owner uintptr, text string, flags uintptr) uintptr {
-	r, _, _ := messageBox.Call(owner, uintptr(unsafe.Pointer(u(text))), uintptr(unsafe.Pointer(u("刀序通  ·  v1.0"))), flags)
+	r, _, _ := messageBox.Call(owner, uintptr(unsafe.Pointer(u(text))), uintptr(unsafe.Pointer(u("刀序通  ·  "+nc.Version))), flags)
 	return r
 }
 func set(h uintptr, s string) { setText.Call(h, uintptr(unsafe.Pointer(u(s)))) }

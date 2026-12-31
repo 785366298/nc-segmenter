@@ -70,9 +70,12 @@ func LoadConfig(raw []byte) (Config, error) {
 		}
 		flat := strings.Fields(strings.Join(p.Tail, " "))
 		resume := strings.Fields(strings.Join(p.Resume, " "))
-		if flat[2] != "G90" || flat[3] != "G00" || flat[4] != "Z{safeZ}" || flat[5] != "G49" ||
-			!hasString(p.Tail, "G90 G00 Z{safeZ}") ||
-			len(p.Head) < 2 || !slices.Equal(p.Head[len(p.Head)-2:], []string{"{distance}", "{preselect}"}) ||
+		if !slices.Contains(flat[:2], "G80") || !slices.Contains(flat[:2], "G40") ||
+			!slices.Equal(flat[2:6], []string{"G90", "G00", "Z{safeZ}", "G49"}) ||
+			!hasString(p.Tail, "G90 G00 Z{safeZ}") {
+			return c, fmt.Errorf("%s 安全尾顺序错误，须先用 G80 和 G40 取消固定循环及半径补偿，再单行 G90 G00 Z{safeZ} 回退，之后 G49 并关闭冷却和主轴", id)
+		}
+		if len(p.Head) < 2 || !slices.Equal(p.Head[len(p.Head)-2:], []string{"{distance}", "{preselect}"}) ||
 			slices.Index(resume, "{speed}") > slices.Index(resume, "{spindle}") {
 			return c, fmt.Errorf("%s 模板顺序错误", id)
 		}
@@ -109,8 +112,9 @@ func hasString(a []string, v string) bool {
 }
 func (c Config) detect(lines []Line) Dialect {
 	var found Dialect
+	certain := false
 	for _, l := range lines {
-		if l.Bad || l.Macro {
+		if (l.Bad || l.Macro) && !l.conditional {
 			continue
 		}
 		for _, w := range l.Words {
@@ -123,9 +127,13 @@ func (c Config) detect(lines []Line) Dialect {
 						return Unknown
 					}
 					found = d
+					certain = certain || !l.conditional
 				}
 			}
 		}
+	}
+	if !certain {
+		return Unknown
 	}
 	return found
 }

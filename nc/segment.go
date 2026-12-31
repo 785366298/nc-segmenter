@@ -29,13 +29,26 @@ type Card struct {
 
 func (c Card) Red() bool { return len(c.Issues) > 0 }
 
+func (c Card) ToolLabel() string {
+	if c.Tool <= 0 {
+		return "刀号待定"
+	}
+	return fmt.Sprintf("T%02d 第%d次", c.Tool, c.Occurrence)
+}
+
 type change struct {
-	start, at, end, tool int // indexes inclusive
-	preload, ambiguous   bool
+	start, at, end, tool   int // indexes inclusive
+	preload, ambiguous     bool
+	insideComment, hasHead bool
 }
 type segment struct {
 	Card
-	firstChange change
+	firstChange  change
+	head, resume []string
+	resumeError  string
+	tailLine     int
+	repeated     bool
+	tailNotice   string
 }
 
 func (p *Program) Name() string     { return p.name }
@@ -104,7 +117,7 @@ func changes(ls []Line) []change {
 		if insignificant(l) {
 			continue
 		}
-		t, hasT := l.get('T')
+		hasT := l.toolWords > 0
 		if !l.has('M', 6) {
 			if hasT {
 				ambiguous = pending >= 0
@@ -114,15 +127,14 @@ func changes(ls []Line) []change {
 			continue
 		}
 		c := change{start: i, at: i, end: i, ambiguous: ambiguous || l.Bad}
+		toolLine := i
 		switch {
 		case hasT:
-			c.tool = int(t.Value)
 			if pending >= 0 {
 				c.ambiguous = true
 			}
 		case pending >= 0:
-			tw, _ := ls[pending].get('T')
-			c.tool = int(tw.Value)
+			toolLine = pending
 			if pending == prev && !ls[pending].any("XYZGM") {
 				c.start = pending
 			} else {
@@ -135,16 +147,29 @@ func changes(ls []Line) []change {
 				j++
 			}
 			if j < len(ls) && !ls[j].has('M', 6) && !ls[j].any("XYZ") {
-				if next, ok := ls[j].get('T'); ok {
+				if ls[j].toolWords > 0 {
 					c.end = j
-					c.tool = int(next.Value)
+					toolLine = j
 					c.ambiguous = c.ambiguous || ls[j].Bad || ls[j].any("GM")
 					i = j
 				}
 			}
 		}
+		if ls[toolLine].toolWords == 1 {
+			t, _ := ls[toolLine].get('T')
+			c.tool = int(t.Value)
+		}
 		if c.tool <= 0 {
 			c.ambiguous = true
+		}
+		// If the change follows ')' on the same line, keep the entire
+		// comment with it. Never split an executable block in two.
+		for c.start > 0 && ls[c.start-1].openComment {
+			if !insignificant(ls[c.start-1]) {
+				c.insideComment = true
+				break
+			}
+			c.start--
 		}
 		pending = -1
 		ambiguous = false
@@ -161,6 +186,10 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 	}
 	if safeZ != "" && !validHeight(safeZ) {
 		return nil, fmt.Errorf("安全 Z 必须是普通十进制数（原单位）")
+	}
+	global, err := p.checkFrames()
+	if err != nil {
+		return nil, err
 	}
 	detected := cfg.detect(p.lines)
 	if choice == Unknown {
@@ -192,49 +221,10 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 	p.steps = make([]step, len(p.lines)+1)
 	st := State{SafeZ: safeZ}
 	k := 0
-	globalLock := false
-	var global []string
-	ended, started, programID := false, false, false
+	globalLock := p.structural != ""
 	for i, l := range p.lines {
-		if l.Sub || l.Macro || l.openComment || uncertainBoundary(l) {
+		if l.Sub || l.Macro || uncertainBoundary(l) {
 			globalLock = true
-		}
-		if i == len(p.lines)-1 && l.openComment {
-			p.structural = "注释未闭合，安全尾可能失效"
-		}
-		if l.Percent && i != 0 && i != len(p.lines)-1 {
-			global = append(global, fmt.Sprintf("L%d 异常 %% 标记", i+1))
-		}
-		// Never remove a possible jump target, program boundary or end
-		// instruction from a conditional or otherwise ambiguous block.
-		frames := 0
-		for _, w := range l.Words {
-			if framing(w) {
-				frames++
-			}
-		}
-		if frames > 1 || (frames > 0 || l.Percent) && (l.Bad || l.Macro || l.Sub) {
-			p.structural = fmt.Sprintf("L%d 程序边界不明确，不能安全重编", i+1)
-			globalLock = true
-		}
-		if l.any("O") {
-			if programID || started {
-				p.structural = "多个程序或内嵌 O 号，不能安全重编"
-				globalLock = true
-			}
-			programID = true
-		}
-		if !insignificant(l) && !l.Percent {
-			if ended {
-				p.structural = "终止指令后仍有程序，禁止移除内部边界"
-				globalLock = true
-			}
-			if l.any("GMTSFXYZHD") {
-				started = true
-			}
-		}
-		if l.has('M', 30) || l.has('M', 2) {
-			ended = true
 		}
 		p.steps[i].before = st
 		st, p.steps[i].issues, p.steps[i].rigid = advance(st, l, prof)
@@ -245,12 +235,7 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		}
 	}
 	p.steps[len(p.lines)].before = st
-	if p.structural != "" {
-		global = append(global, p.structural)
-	}
-	if !started {
-		return nil, fmt.Errorf("没有可识别的程序指令")
-	}
+	p.attachHeads(cuts)
 	if len(cuts) == 0 {
 		cuts = []change{{at: -1, end: -1, ambiguous: true}}
 		global = append(global, "无明确 M06 换刀，整份保留")
@@ -271,12 +256,18 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		j++
 		for ; j < len(cuts); j++ {
 			x := p.steps[cuts[j].start].before
-			if !globalLock && !x.cycleOn() && !x.radiusOn() && !x.lengthOn() && cuts[j].tool > 0 && cuts[j-1].tool > 0 {
+			if !globalLock && !cuts[j].insideComment && !x.cycleOn() && !x.radiusOn() && !x.lengthOn() && cuts[j].tool > 0 && cuts[j-1].tool > 0 {
 				break
+			}
+			if cuts[j].tool == 0 {
+				item.Tool = 0
 			}
 			counts[cuts[j].tool]++
 			item.Locked = true
-			item.Issues = append(item.Issues, fmt.Sprintf("L%d 换刀跨循环/补偿、宏、子程序或刀号未知，锁定为整段", cuts[j].at+1))
+			item.Issues = append(item.Issues, fmt.Sprintf("L%d 换刀跨循环、补偿、宏、子程序、注释或边界不明确，锁定为整段", cuts[j].at+1))
+		}
+		if item.Tool == 0 {
+			item.Occurrence = 0
 		}
 		end := len(p.lines)
 		if j < len(cuts) {
@@ -287,6 +278,8 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		item.Estimate = estimate(p.lines[start:end], p.steps[start:end+1])
 		item.Operation = operation(p.lines[start:end])
 		p.validate(&item)
+		p.setup(&item)
+		p.checkTail(&item)
 		p.segments = append(p.segments, item)
 	}
 	return p, nil

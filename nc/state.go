@@ -30,7 +30,15 @@ func (s State) cycleOn() bool  { return s.Cycle != "" && s.Cycle != "G80" }
 func (s State) lengthOn() bool { return s.Length == "G43" || s.Length == "G44" }
 func (s State) radiusOn() bool { return s.Radius == "G41" || s.Radius == "G42" }
 func (s State) axes() [3]Axis  { return [3]Axis{s.X, s.Y, s.Z} }
-func number(s string) float64  { v, _ := strconv.ParseFloat(s, 64); return v }
+
+// A cut can only use the old position when both endpoints refer to the
+// same coordinates and the same effective tool length.
+func sameZFrame(a, b State) bool {
+	return a.Work == b.Work && a.Units == b.Units && a.Length == b.Length &&
+		(!a.lengthOn() || a.H == b.H)
+}
+
+func number(s string) float64 { v, _ := strconv.ParseFloat(s, 64); return v }
 func cycle(g float64) bool {
 	// Retain the lock for controller-specific variants until explicit G80.
 	n := math.Trunc(g)
@@ -40,8 +48,13 @@ func cycle(g float64) bool {
 func advance(s State, l Line, p profile) (State, []string, bool) {
 	var warnings []string
 	fail := func(msg string) { warnings = append(warnings, msg); s.Uncertain = true }
-	if l.Bad {
+	if l.invalidInteger != 0 {
+		fail(fmt.Sprintf("%c 字不是有效整数，原行保留", l.invalidInteger))
+	} else if l.Bad {
 		fail("无法解析或含条件跳段")
+	}
+	if l.toolWords > 1 {
+		fail("同一行有多个 T 字，刀号待定")
 	}
 	if l.Macro || l.Sub {
 		fail("宏或子程序依赖，须核查完整程序")
@@ -71,7 +84,11 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 		}
 		switch k {
 		case 'T':
-			s.Pending = int(v)
+			if l.toolWords == 1 {
+				s.Pending = int(v)
+			} else {
+				s.Pending = 0
+			}
 			if v <= 0 {
 				fail("刀号无效")
 			}
@@ -152,9 +169,8 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 	if old.Work != s.Work || old.Units != s.Units {
 		s.X = Axis{}
 		s.Y = Axis{}
-		s.Z = Axis{}
 	}
-	if old.Length != s.Length || s.lengthOn() && old.H != s.H {
+	if !sameZFrame(old, s) {
 		s.Z = Axis{}
 	}
 	if seen["M6"] {
@@ -194,7 +210,7 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 		if !l.any("Z") || !l.any("R") {
 			fail("固定循环缺 Z 或 R，不能确定孔底或返回面")
 		}
-		if !old.Z.Known || old.Work != s.Work || old.Units != s.Units || old.Length != s.Length || old.H != s.H {
+		if !old.Z.Known || !sameZFrame(old, s) {
 			fail("固定循环起始高度未知")
 		}
 		if s.Plane != "G17" {
@@ -242,7 +258,7 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 			if arc && !l.any("IJKR") {
 				fail("圆弧缺少圆心或半径")
 			}
-			if !s.cycleOn() && (!old.X.Known || !old.Y.Known || !old.Z.Known || old.Work != s.Work || old.Units != s.Units) {
+			if !s.cycleOn() && (!old.X.Known || !old.Y.Known || !old.Z.Known || !sameZFrame(old, s)) {
 				warnings = append(warnings, "切削起点不完整")
 			}
 			if number(s.Feed) <= 0 || number(s.Speed) <= 0 || (s.Spindle != "M3" && s.Spindle != "M4") || s.Coolant == "" {
@@ -314,7 +330,7 @@ func estimate(ls []Line, steps []step) Estimate {
 		if a.Motion == "G0" {
 			continue
 		}
-		if a.Motion != "G1" || a.FeedMode != "G94" || number(a.Feed) <= 0 || a.Units != b.Units || a.Work != b.Work {
+		if a.Motion != "G1" || a.FeedMode != "G94" || number(a.Feed) <= 0 || !sameZFrame(b, a) {
 			timeOK = false
 			continue
 		}

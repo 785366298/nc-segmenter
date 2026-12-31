@@ -24,6 +24,10 @@ type Line struct {
 	Percent         bool
 	percentAt       int
 	openComment     bool
+	continues       bool
+	conditional     bool
+	invalidInteger  byte
+	toolWords       int
 	Macro, Sub, Bad bool
 }
 
@@ -82,7 +86,7 @@ func Parse(data []byte) []Line {
 				raw, eol = raw[:p-1], "\r\n"
 			}
 		}
-		l := Line{Raw: raw, EOL: eol, Bad: strings.ContainsAny(raw, "\x00\r")}
+		l := Line{Raw: raw, EOL: eol, Bad: strings.ContainsAny(raw, "\x00\r"), continues: depth > 0}
 		i := 0
 		if len(lines) == 0 && strings.HasPrefix(raw, bom) {
 			i = len(bom)
@@ -101,15 +105,13 @@ func lex(l *Line, i, depth int) int {
 		b := upper(s[i])
 		switch {
 		case depth > 0 || b == '(':
-			// A comment continuing onto another block is suspect. Never
-			// interpret the text inside it as a tool or a framing word.
+			// Carry the nesting depth across lines. Only EOF can prove
+			// that a comment was left open.
 			start := i
 			if depth == 0 {
 				i++
 				start++
 				depth++
-			} else {
-				l.Bad = true
 			}
 			for i < len(s) && depth > 0 {
 				switch s[i] {
@@ -121,13 +123,21 @@ func lex(l *Line, i, depth int) int {
 				i++
 			}
 			if depth != 0 {
-				l.Bad = true
 				return depth
 			}
 			l.Comments = append(l.Comments, s[start:i-1])
 			continue
 		case blank(b):
 			i++
+			continue
+		case b == '/' && (len(l.Words) == 0 || len(l.Words) == 1 && l.Words[0].Letter == 'N'):
+			// The block may execute. Keep its features for detection but
+			// never treat its state transitions as unconditional evidence.
+			l.conditional, l.Bad = true, true
+			i++
+			for i < len(s) && digit(s[i]) {
+				i++
+			}
 			continue
 		case b == ';':
 			l.Comments = append(l.Comments, s[i+1:])
@@ -179,14 +189,34 @@ func lex(l *Line, i, depth int) int {
 			}
 		}
 		text := s[n:i]
-		v, err := strconv.ParseFloat(text, 64)
-		if err != nil || math.IsInf(v, 0) || math.Abs(v) > 1e12 {
-			l.Bad = true
-			continue
+		if b == 'T' {
+			l.toolWords++
 		}
-		if strings.IndexByte("NOMTHD", b) >= 0 && (v < 0 || v != math.Trunc(v) || v > 99999999) {
-			l.Bad = true
-			continue
+		var v float64
+		if strings.IndexByte("NOMTHD", b) >= 0 {
+			// Integer addresses must be unsigned decimal digits. Never let
+			// a rounded float decide whether an M/O word can be stripped.
+			n, err := strconv.ParseUint(text, 10, 32)
+			if err != nil || n > 99999999 {
+				l.invalidInteger, l.Bad = b, true
+				continue
+			}
+			v = float64(n)
+		} else {
+			var err error
+			v, err = strconv.ParseFloat(text, 64)
+			if err != nil || math.IsInf(v, 0) || math.Abs(v) > 1e12 {
+				l.Bad = true
+				continue
+			}
+			// Fractional G codes exist, but cannot prove an integer mode
+			// (in particular a cancellation) by rounding.
+			if b == 'G' && v == math.Trunc(v) {
+				if _, fraction, ok := strings.Cut(text, "."); ok && strings.Trim(fraction, "0") != "" {
+					l.invalidInteger, l.Bad = b, true
+					continue
+				}
+			}
 		}
 		if strings.IndexByte("NGMOTHDSFXYZIJKRPQL", b) < 0 {
 			l.Bad = true

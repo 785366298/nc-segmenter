@@ -29,7 +29,7 @@ func (p *Program) validate(s *segment) {
 		warn("主轴、冷却或进给状态缺失")
 	}
 	moves, length := false, false
-	zFrameKnown := false
+	zLostAt := s.First
 	for i := s.First - 1; i < s.Last; i++ {
 		l := p.lines[i]
 		prev := p.steps[i].before
@@ -49,11 +49,8 @@ func (p *Program) validate(s *segment) {
 		if prev.Units != "" && prev.Units != a.Units {
 			warn(fmt.Sprintf("L%d 单位切换，须复核绝对安全 Z", i+1))
 		}
-		if prev.Work != a.Work || prev.Units != a.Units || l.has('M', 6) || a.cycleOn() {
-			zFrameKnown = false
-		}
-		if l.any("Z") && a.Z.Known {
-			zFrameKnown = true
+		if !sameZFrame(prev, a) || l.has('M', 6) || prev.Z.Known && !a.Z.Known {
+			zLostAt = i + 1
 		}
 		if l.any("Z") && a.Z.Known && a.SafeZ != "" && a.Z.Value > number(a.SafeZ) {
 			warn(fmt.Sprintf("L%d 已知 Z 高于设定回退高度", i+1))
@@ -68,7 +65,7 @@ func (p *Program) validate(s *segment) {
 	if !length {
 		warn("未识别到本刀有效刀长补偿")
 	}
-	if !zFrameKnown {
-		warn("段末坐标系下缺少可核对的 Z 位置")
+	if !s.End.Z.Known {
+		warn(fmt.Sprintf("L%d 段末坐标系及刀长补偿下缺少可核对的 Z 位置，须重新确认绝对 Z 后才能判定回退方向", zLostAt))
 	}
 }

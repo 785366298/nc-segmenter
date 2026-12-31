@@ -135,9 +135,17 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 			}
 			seen[string(k)] = true
 		}
+		// Classify each word separately. A rigid word earlier in this
+		// block cannot account for a different cycle variant.
+		var declaredRigid, otherRigid bool
 		if k == 'G' || k == 'M' {
-			if hasString(p.Rigid, w.code()) {
+			code := w.code()
+			declaredRigid = hasString(p.Rigid, code)
+			if declaredRigid {
 				rigid = true
+			} else if hasString(p.otherRigid, code) {
+				otherRigid = true
+				warnings = append(warnings, "所选系统未声明刚性指令 "+code+"，须复核方言和同步要求")
 			}
 		}
 		switch k {
@@ -172,7 +180,7 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 			case 7, 8, 9:
 				set("冷却", &s.Coolant, w.code())
 			default:
-				if !hasString(p.Rigid, w.code()) {
+				if !declaredRigid {
 					fail("未知 M 指令 " + w.code())
 				}
 			}
@@ -206,8 +214,8 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 				if cycle(v) {
 					set("循环", &s.Cycle, w.code())
 					s.Motion = ""
-					if v != math.Trunc(v) && v != 84.2 {
-						fail("未支持的固定循环变体 " + w.code())
+					if v != math.Trunc(v) && !declaredRigid && !otherRigid {
+						fail("未支持的固定循环变体 " + w.code() + "，须复核方言和同步要求")
 					}
 				} else if v == 5.1 && hasString(p.Features, w.code()) {
 					if !l.has('Q', 0) {

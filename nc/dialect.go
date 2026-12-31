@@ -27,6 +27,8 @@ type profile struct {
 	Head     []string `json:"head"`
 	Resume   []string `json:"resume"`
 	Tail     []string `json:"tail"`
+
+	otherRigid []string // normalized codes for warnings only, never for detection
 }
 type Config struct{ profiles map[Dialect]profile }
 
@@ -80,6 +82,12 @@ func LoadConfig(raw []byte) (Config, error) {
 			return c, fmt.Errorf("%s 模板顺序错误", id)
 		}
 	}
+	// A manual choice resolves detection, but the other controller's
+	// rigid codes still require review, even for an otherwise ordinary G/M.
+	fanuc, mitsubishi := c.profiles[Fanuc], c.profiles[Mitsubishi]
+	fanuc.otherRigid = mitsubishi.Rigid
+	mitsubishi.otherRigid = fanuc.Rigid
+	c.profiles[Fanuc], c.profiles[Mitsubishi] = fanuc, mitsubishi
 	return c, nil
 }
 func templateOK(lines []string, allowed string) bool {

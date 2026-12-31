@@ -113,16 +113,11 @@ func (p *Program) setup(s *segment) {
 	switch s.firstChange.setup {
 	case noSetup:
 		s.head = p.modalHead(x, preload)
-		// The generated G80 clears motion. If the original change block
-		// reasserts the current mode between T and M06, restore it before
-		// T so the same block remains a no-op on standalone readback.
-		if x.Motion != "" && !s.firstChange.preload {
-			for _, l := range p.lines[s.firstChange.start:s.firstChange.at] {
-				if l.has('G', number(x.Motion[1:])) {
-					s.head = append(s.head, x.Motion)
-					break
-				}
-			}
+		// G80 in the generated head clears motion. Restore the source
+		// mode before T for the same blocks checked by checkChangeLine,
+		// including repeated selections on M06 itself.
+		if s.firstChange.restoreMotion && x.Motion != "" && !s.firstChange.preload {
+			s.head = append(s.head, x.Motion)
 		}
 	case setupInheritsReturn:
 		// Restore only the missing group. The source still establishes

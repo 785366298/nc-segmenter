@@ -39,6 +39,7 @@ func (c Card) ToolLabel() string {
 type change struct {
 	start, at, end, tool int // indexes inclusive
 	preload              bool
+	restoreMotion        bool // a checked word depends on motion before T
 	setup                modalSetup
 	ambiguity, barrier   string
 }
@@ -221,7 +222,7 @@ func changes(ls []Line) []change {
 
 // Only already effective, non-moving modal words may bridge T and M06.
 // Check each block separately so a change and a later reset cannot cancel out.
-func (p *Program) changeLine(i int, onM06 bool) bool {
+func (p *Program) checkChangeLine(c *change, i int) bool {
 	l := p.lines[i]
 	if insignificant(l) {
 		return true
@@ -233,22 +234,29 @@ func (p *Program) changeLine(i int, onM06 bool) bool {
 	if s.Uncertain || p.steps[i].rigid || len(p.steps[i].issues) > 0 {
 		return false
 	}
+	// Inspect the full block so the order of a conflicting word and
+	// a motion word cannot change what an approved export restores.
+	valid := true
 	for _, w := range l.Words {
-		if w.Letter == 'N' || w.Letter == 'T' || onM06 && w.Letter == 'M' && w.Value == 6 {
+		if w.Letter == 'N' || w.Letter == 'T' || i == c.at && w.Letter == 'M' && w.Value == 6 {
 			continue
 		}
 		switch w.code() {
-		case s.Distance, s.Plane, s.Work, s.Units, s.FeedMode, s.Return, s.Motion, s.Radius, s.Length:
+		case s.Distance, s.Plane, s.Work, s.Units, s.FeedMode, s.Return, s.Radius, s.Length:
+		case s.Motion:
+			c.restoreMotion = true
 		case "G80":
-			// G80 cancels both a cycle and the current motion mode.
+			// Keep a real cancellation visible even on risk-approved
+			// readback. The generated head would otherwise hide it.
+			c.restoreMotion = true
 			if s.Cycle != "G80" || s.Motion != "" {
-				return false
+				valid = false
 			}
 		default:
-			return false
+			valid = false
 		}
 	}
-	return true
+	return valid
 }
 
 func (p *Program) resolveStarts(cuts []change) {
@@ -264,11 +272,11 @@ func (p *Program) resolveStarts(cuts []change) {
 			line = nextBlock(ls, line+1)
 		}
 		repeated := ls[line].toolWords > 1 || line == c.at && c.start < c.at && ls[line].toolWords > 0
-		if c.tool > 0 && repeated && !p.changeLine(line, line == c.at) {
+		if c.tool > 0 && repeated && !p.checkChangeLine(c, line) {
 			p.steps[line].issues = append(p.steps[line].issues, "重申同号 T 夹带状态字或其他指令，须复核预选刀及换刀顺序")
 		}
 		for j := c.start; j < c.at; j++ {
-			if !p.changeLine(j, false) {
+			if !p.checkChangeLine(c, j) {
 				if c.ambiguity == "" {
 					c.ambiguity = fmt.Sprintf("L%d M06，L%d 的 T 字，换刀或预选刀不明确，须核对 L%d 的指令和状态", c.at+1, c.start+1, j+1)
 				}

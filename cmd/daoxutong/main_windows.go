@@ -105,10 +105,18 @@ func (a *window) refresh() {
 		set(a.controls[detailID], "")
 	} else {
 		msg(h, 0x19e, 0, 0)
-		set(a.controls[detailID], display(a.detail(0)))
+		a.selectDetail(0)
 	}
 	a.layout()
 	a.status()
+}
+
+func (a *window) selectDetail(i int) {
+	a.detailRow = i
+	h := a.controls[detailID]
+	if err := a.showDetail(i, windows936, winEdit(h)); err != nil && !set(h, err.Error()) {
+		box(a.main, err.Error(), 0x10)
+	}
 }
 
 func (a *window) status() {
@@ -167,14 +175,10 @@ func (a *window) begin(merge bool) {
 		box(a.main, err.Error(), 0x30)
 		return
 	}
-	summary, ticket := p.Review()
-	view := display(summary)
 	control := a.controls[reviewID]
-	set(control, view)
-	length, _, _ := user.NewProc("GetWindowTextLengthW").Call(control)
-	expected, _ := syscall.UTF16FromString(view)
-	if len(expected) < 2 || int(length) != len(expected)-1 {
-		box(a.main, "不能完整显示本次预览，写入已阻止。", 0x10)
+	ticket, err := showReview(p, windows936, winEdit(control))
+	if err != nil {
+		box(a.main, "不能完整显示本次预览，写入已阻止。\n"+err.Error(), 0x10)
 		return
 	}
 	a.preview = p
@@ -227,8 +231,7 @@ func (a *window) command(id, notification int) {
 		if notification == 1 {
 			i := int(msg(a.controls[listID], 0x19f, 0, 0))
 			if i >= 0 && i < len(a.rows) {
-				a.detailRow = i
-				set(a.controls[detailID], display(a.detail(i)))
+				a.selectDetail(i)
 			}
 			a.status()
 		}

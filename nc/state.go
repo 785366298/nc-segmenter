@@ -316,10 +316,13 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 		s.Z = Axis{}
 	}
 	arc := s.Motion == "G2" || s.Motion == "G3"
-	if l.any("XYZ") || arc && l.any("IJKR") || s.cycleOn() && seen["循环"] {
-		if s.cycleOn() && s.Plane != "G17" {
-			fail("非 XY 平面固定循环，须复核加工轴")
-		}
+	motionBlock := l.any("XYZ") || arc && l.any("IJKR") || s.cycleOn() && seen["循环"]
+	// A plane selection needs review even if G17 or G80 comes before
+	// the next hole. Keep checking each hole under its effective plane.
+	if s.cycleOn() && s.Plane != "G17" && (seen["平面"] || motionBlock) {
+		fail("非 XY 平面固定循环，须复核加工轴")
+	}
+	if motionBlock {
 		if s.Distance == "" || s.Plane == "" || s.Work == "" || s.Units == "" || s.FeedMode == "" {
 			warnings = append(warnings, "运动前缺单位、平面、坐标系、距离或进给模式")
 		}

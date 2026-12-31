@@ -7,7 +7,6 @@ import (
 	"nc-segmenter/nc"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 	"unsafe"
 )
 
@@ -22,6 +21,8 @@ var (
 	show         = user.NewProc("ShowWindow")
 	setText      = user.NewProc("SetWindowTextW")
 	getText      = user.NewProc("GetWindowTextW")
+	textLength   = user.NewProc("GetWindowTextLengthW")
+	toWide       = kernel.NewProc("MultiByteToWideChar")
 	drawText     = user.NewProc("DrawTextW")
 	fill         = user.NewProc("FillRect")
 	setColor     = gdi.NewProc("SetTextColor")
@@ -102,9 +103,12 @@ func box(owner uintptr, text string, flags uintptr) uintptr {
 	r, _, _ := messageBox.Call(owner, uintptr(unsafe.Pointer(u(text))), uintptr(unsafe.Pointer(u("刀序通  ·  "+nc.Version))), flags)
 	return r
 }
-func set(h uintptr, s string) { setText.Call(h, uintptr(unsafe.Pointer(u(s)))) }
+func set(h uintptr, s string) bool {
+	ok, _, _ := setText.Call(h, uintptr(unsafe.Pointer(u(s))))
+	return ok != 0
+}
 func read(h uintptr) string {
-	n, _, _ := user.NewProc("GetWindowTextLengthW").Call(h)
+	n, _, _ := textLength.Call(h)
 	b := make([]uint16, n+1)
 	getText.Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
 	return strings.TrimSpace(syscall.UTF16ToString(b))
@@ -148,21 +152,32 @@ func dropped(h uintptr) []string {
 	return paths
 }
 
-// Decode for display only. In the review, Chinese UI labels and raw NC
-// content are placed on separate lines. Exports never use this conversion.
-func display(s string) string {
-	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	for i, l := range lines {
-		if utf8.ValidString(l) {
-			continue
-		}
-		data := []byte(l)
-		buf := make([]uint16, len(data)+1)
-		kernel.NewProc("MultiByteToWideChar").Call(936, 0, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		lines[i] = syscall.UTF16ToString(buf)
+func windows936(src []byte, dst []uint16) int {
+	const mbErrInvalidChars = 0x8
+	if len(src) > 1<<31-1 {
+		return 0
 	}
-	return strings.Join(lines, "\r\n")
+	n, _, _ := toWide.Call(936, mbErrInvalidChars,
+		uintptr(unsafe.Pointer(unsafe.SliceData(src))), uintptr(len(src)),
+		uintptr(unsafe.Pointer(unsafe.SliceData(dst))), uintptr(len(dst)))
+	return int(n)
 }
+
+type winEdit uintptr
+
+func (h winEdit) setText(buf []uint16) bool {
+	ok, _, _ := setText.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])))
+	return ok != 0
+}
+func (h winEdit) length() int {
+	n, _, _ := textLength.Call(uintptr(h))
+	return int(n)
+}
+func (h winEdit) getText(buf []uint16) int {
+	n, _, _ := getText.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	return int(n)
+}
+
 func brush(color uintptr) uintptr { r, _, _ := newBrush.Call(color); return r }
 func font(size int, weight uintptr) uintptr {
 	r, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(-size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u(uiFont))))

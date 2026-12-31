@@ -12,8 +12,9 @@ type source struct {
 	dialect nc.Dialect
 }
 type row struct {
-	file int
-	card nc.Card
+	file      int
+	card      nc.Card
+	detailErr error
 }
 
 func (r row) checkedByDefault() bool { return !r.card.Red() }
@@ -36,7 +37,7 @@ func (m *model) reload(files []source, height string) error {
 		}
 		next.programs = append(next.programs, p)
 		for _, c := range p.Cards() {
-			next.rows = append(next.rows, row{i, c})
+			next.rows = append(next.rows, row{file: i, card: c})
 		}
 	}
 	*m = next
@@ -52,6 +53,9 @@ func (m *model) selection(height string, checked func(int) bool) ([]nc.Selection
 		if !checked(i) {
 			continue
 		}
+		if row.detailErr != nil {
+			return nil, row.detailErr
+		}
 		if row.file != file {
 			file = row.file
 			result = append(result, nc.Selection{Program: m.programs[file]})
@@ -64,6 +68,17 @@ func (m *model) selection(height string, checked func(int) bool) ([]nc.Selection
 	}
 	return result, nil
 }
+
+func (m *model) showDetail(i int, convert convert936, edit readOnlyEdit) error {
+	r := &m.rows[i]
+	r.detailErr = showText(m.detail(i), convert, edit)
+	if r.detailErr != nil {
+		r.detailErr = fmt.Errorf("%s  段%02d（L%d–%d）\r\n%w。\r\n无法完整显示详情，已阻止该段进入确认。",
+			m.files[r.file].path, r.card.Number, r.card.First, r.card.Last, r.detailErr)
+	}
+	return r.detailErr
+}
+
 func (m *model) detail(i int) string {
 	r := m.rows[i]
 	c := r.card

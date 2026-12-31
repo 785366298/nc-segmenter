@@ -35,7 +35,9 @@ func (p *Program) checkFrames() ([]string, error) {
 				frames++
 			}
 		}
-		if frames > 1 || (frames > 0 || l.Percent) && (l.Bad || l.Macro || l.Sub) {
+		if l.Percent && len(l.Words) > 0 {
+			reject(n, "程序边界不明确，% 与指令或行号混写，不能安全重编")
+		} else if frames > 1 || (frames > 0 || l.Percent) && (l.Bad || l.Macro || l.Sub) {
 			reject(n, "程序边界不明确，不能安全重编")
 		}
 		if l.Percent {

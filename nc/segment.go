@@ -130,6 +130,27 @@ func selectedTool(l Line) int {
 	return tool
 }
 
+func nextBlock(ls []Line, i int) int {
+	for i < len(ls) && insignificant(ls[i]) {
+		i++
+	}
+	return i
+}
+
+// Include malformed and conditional T candidates so selectedTool can
+// flag ambiguity. Never absorb a block carrying other instructions.
+func toolOnly(l Line) bool {
+	if l.toolWords == 0 {
+		return false
+	}
+	for _, w := range l.Words {
+		if w.Letter != 'N' && w.Letter != 'T' {
+			return false
+		}
+	}
+	return true
+}
+
 // Resolve the tool first so that advance can record it at the end of the
 // change. Whether an earlier T can travel with M06 needs the modal snapshots.
 func changes(ls []Line) []change {
@@ -146,12 +167,9 @@ func changes(ls []Line) []change {
 		c := change{start: i, at: i, end: i}
 		if firstT < 0 {
 			// M06 followed by T on the next executable line.
-			j := i + 1
-			for j < len(ls) && insignificant(ls[j]) {
-				j++
-			}
+			j := nextBlock(ls, i+1)
 			if j < len(ls) && ls[j].toolWords > 0 && !ls[j].has('M', 6) && !ls[j].any("XYZ") {
-				firstT, c.end, i = j, j, j
+				firstT, c.end = j, j
 			}
 		}
 		conflict := -1
@@ -168,7 +186,25 @@ func changes(ls []Line) []change {
 		if l.Bad || l.Macro || l.Sub {
 			c.tool = 0
 		}
-		if c.tool == 0 || c.end > c.at && ls[c.end].any("GM") {
+		mixed := c.end > c.at && ls[c.end].any("GM")
+		// After selection, only adjacent T-only blocks can repeat it.
+		// Leave a selection immediately before a bare M06 for that change.
+		for c.tool > 0 && !mixed {
+			j := nextBlock(ls, c.end+1)
+			if j == len(ls) || !toolOnly(ls[j]) {
+				break
+			}
+			if next := nextBlock(ls, j+1); next < len(ls) && ls[next].has('M', 6) && ls[next].toolWords == 0 {
+				break
+			}
+			if selectedTool(ls[j]) != c.tool {
+				conflict, c.tool, c.end = j, 0, j
+				break
+			}
+			c.end = j
+		}
+		i = c.end
+		if c.tool == 0 || mixed {
 			where := fmt.Sprintf("L%d M06", c.at+1)
 			if conflict >= 0 {
 				where += fmt.Sprintf("，L%d 与 L%d 的 T 字冲突", firstT+1, conflict+1)
@@ -193,9 +229,6 @@ func (p *Program) changeLine(i int) bool {
 	if l.Bad || l.Macro || l.Sub || l.Percent {
 		return false
 	}
-	if l.toolWords > 0 && !l.any("XYZIJKRGM") {
-		return true
-	}
 	s := p.steps[i].before
 	if s.Uncertain || p.steps[i].rigid || len(p.steps[i].issues) > 0 {
 		return false
@@ -206,6 +239,11 @@ func (p *Program) changeLine(i int) bool {
 		}
 		switch w.code() {
 		case s.Distance, s.Plane, s.Work, s.Units, s.FeedMode, s.Return, s.Motion, s.Radius, s.Length:
+		case "G80":
+			// G80 cancels both a cycle and the current motion mode.
+			if s.Cycle != "G80" || s.Motion != "" {
+				return false
+			}
 		default:
 			return false
 		}
@@ -220,7 +258,7 @@ func (p *Program) resolveStarts(cuts []change) {
 		for j := c.start; j < c.at; j++ {
 			if !p.changeLine(j) {
 				if c.ambiguity == "" {
-					c.ambiguity = fmt.Sprintf("L%d M06，L%d 的 T 字，换刀或预选刀不明确，须核对", c.at+1, c.start+1)
+					c.ambiguity = fmt.Sprintf("L%d M06，L%d 的 T 字，换刀或预选刀不明确，须核对 L%d 的指令和状态", c.at+1, c.start+1, j+1)
 				}
 				c.start, c.preload = c.at, c.tool > 0
 				break
@@ -292,10 +330,15 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		}
 		p.steps[i].before = st
 		st, p.steps[i].issues, p.steps[i].rigid = advance(st, l, prof)
-		if k < len(cuts) && i == cuts[k].end {
-			st.Tool = cuts[k].tool
-			st.Pending = 0
-			k++
+		if k < len(cuts) && i >= cuts[k].at {
+			// Install the tool as soon as M06 and its T are both present.
+			// A subsequent repetition must not arm another preselection.
+			if i == cuts[k].end || l.toolWords > 0 {
+				st.Tool, st.Pending = cuts[k].tool, 0
+			}
+			if i == cuts[k].end {
+				k++
+			}
 		}
 	}
 	p.steps[len(p.lines)].before = st

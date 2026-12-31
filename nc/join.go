@@ -58,6 +58,47 @@ const (
 	completeSetup
 )
 
+// Only non-moving setup blocks can supply missing modes at a join.
+// A T or M06 is admissible solely inside the already paired change.
+func setupBlock(l Line, inChange bool) bool {
+	if l.Bad || l.Sub || l.Macro || l.Percent || l.any("Q") && !l.has('G', 5.1) {
+		return false
+	}
+	for _, w := range l.Words {
+		switch w.Letter {
+		case 'N', 'S', 'F', 'Q':
+		case 'T':
+			if !inChange {
+				return false
+			}
+		case 'M':
+			switch w.Value {
+			case 0, 1, 5, 7, 8, 9:
+			case 6:
+				if !inChange {
+					return false
+				}
+			default:
+				return false
+			}
+		case 'G':
+			switch w.Value {
+			case 0, 1, 5.1, 61.1, 17, 18, 19, 20, 21, 40, 49, 54, 55, 56, 57, 58, 59, 80, 90, 91, 94, 95, 98, 99:
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func hasSetup(s State) bool {
+	return s.Work != "" && s.Units != "" && s.Plane != "" && s.FeedMode != "" && s.Distance != "" &&
+		s.Cycle == "G80" && s.Length == "G49" && s.Radius == "G40"
+}
+
 // Boundary ownership and standalone completeness are different questions.
 // A non-moving prologue belongs to this tool even when it relies on the
 // previous tool's G98/G99. Replay it from an empty state to detect that.
@@ -66,60 +107,27 @@ func (p *Program) sourceHead(first int, c change, tail []string) (int, modalSetu
 	var st State
 	for at > first {
 		l := p.lines[at-1]
-		if l.Bad || l.Sub || l.Macro || l.Percent || l.any("OTHDXYZIJKRPL") {
-			break
-		}
 		// M05/M09 may also be the last blocks of the previous safety
 		// tail. Stop at the complete template before consuming them.
-		if l.any("M") && p.matchBefore(first, at, tail) >= 0 {
+		if !setupBlock(l, false) || l.any("M") && p.matchBefore(first, at, tail) >= 0 {
 			break
-		}
-		if l.any("Q") && !l.has('G', 5.1) {
-			return -1, noSetup
-		}
-		for _, w := range l.Words {
-			if w.Letter == 'M' {
-				switch w.Value {
-				case 0, 1, 5, 7, 8, 9:
-				default:
-					return -1, noSetup
-				}
-			}
-			if w.Letter == 'G' {
-				switch w.Value {
-				case 0, 1, 5.1, 61.1, 17, 18, 19, 20, 21, 40, 49, 54, 55, 56, 57, 58, 59, 80, 90, 91, 94, 95, 98, 99:
-				default:
-					return -1, noSetup
-				}
-			}
 		}
 		at--
 	}
-	for _, l := range p.lines[at:c.start] {
-		st, _, _ = advance(st, l, p.profile)
-	}
-	if st.Uncertain || st.Work == "" || st.Units == "" || st.Plane == "" || st.FeedMode == "" ||
-		st.Distance == "" {
+	if at == c.start || c.preload || c.ambiguity != "" {
 		return -1, noSetup
 	}
-	// Some files put the cancellation blocks immediately after the
-	// change. Require explicit evidence there, never from the previous
-	// tail or from a reset after machining has already started.
-	for i := c.end + 1; st.Cycle != "G80" || st.Length != "G49" || st.Radius != "G40"; i++ {
-		if i >= len(p.lines) {
+	// Replay the whole prefix. If incomplete, continue through the
+	// change and its adjacent setup, never borrowing a mode from the
+	// previous tail, a later tool or a reset after machining starts.
+	for i := at; i < c.start || !hasSetup(st); i++ {
+		if i >= len(p.lines) || i >= c.start && !setupBlock(p.lines[i], i <= c.end) {
 			return -1, noSetup
 		}
-		l := p.lines[i]
-		if l.Bad || l.Macro || l.Sub || l.Percent {
-			return -1, noSetup
-		}
-		for _, w := range l.Words {
-			if w.Letter != 'N' && !(w.Letter == 'G' && (w.Value == 40 || w.Value == 49 || w.Value == 80)) {
-				return -1, noSetup
-			}
-		}
-		st, _, _ = advance(st, l, p.profile)
-		if st.Uncertain {
+		var issues []string
+		var rigid bool
+		st, issues, rigid = advance(st, p.lines[i], p.profile)
+		if st.Uncertain || len(issues) != 0 || rigid {
 			return -1, noSetup
 		}
 	}

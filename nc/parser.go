@@ -125,6 +125,14 @@ func lex(l *Line, i, depth int) int {
 				i++
 			}
 			if depth != 0 {
+				// A framing percent sharing a physical line with executable
+				// words is never a removable outer delimiter.  Keep the
+				// unterminated comment state for the following line, but do
+				// not return before marking the mixed block bad.  Returning
+				// here used to let `%G0X... (comment` pass as a plain frame.
+				if l.Percent && len(l.Words) > 0 {
+					l.Bad = true
+				}
 				return depth
 			}
 			l.Comments = append(l.Comments, s[start:i-1])

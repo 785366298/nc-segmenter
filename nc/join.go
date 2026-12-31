@@ -61,8 +61,8 @@ const (
 // Boundary ownership and standalone completeness are different questions.
 // A non-moving prologue belongs to this tool even when it relies on the
 // previous tool's G98/G99. Replay it from an empty state to detect that.
-func (p *Program) sourceHead(first, end int, tail []string) (int, modalSetup) {
-	at := end
+func (p *Program) sourceHead(first int, c change, tail []string) (int, modalSetup) {
+	at := c.start
 	var st State
 	for at > first {
 		l := p.lines[at-1]
@@ -74,15 +74,16 @@ func (p *Program) sourceHead(first, end int, tail []string) (int, modalSetup) {
 		if l.any("M") && p.matchBefore(first, at, tail) >= 0 {
 			break
 		}
-		if l.has('M', 1) {
-			break
-		}
 		if l.any("Q") && !l.has('G', 5.1) {
 			return -1, noSetup
 		}
 		for _, w := range l.Words {
-			if w.Letter == 'M' && w.Value != 5 && w.Value != 9 {
-				return -1, noSetup
+			if w.Letter == 'M' {
+				switch w.Value {
+				case 0, 1, 5, 7, 8, 9:
+				default:
+					return -1, noSetup
+				}
 			}
 			if w.Letter == 'G' {
 				switch w.Value {
@@ -94,12 +95,33 @@ func (p *Program) sourceHead(first, end int, tail []string) (int, modalSetup) {
 		}
 		at--
 	}
-	for _, l := range p.lines[at:end] {
+	for _, l := range p.lines[at:c.start] {
 		st, _, _ = advance(st, l, p.profile)
 	}
 	if st.Uncertain || st.Work == "" || st.Units == "" || st.Plane == "" || st.FeedMode == "" ||
-		st.Distance == "" || st.Cycle != "G80" || st.Length != "G49" || st.Radius != "G40" {
+		st.Distance == "" {
 		return -1, noSetup
+	}
+	// Some files put the cancellation blocks immediately after the
+	// change. Require explicit evidence there, never from the previous
+	// tail or from a reset after machining has already started.
+	for i := c.end + 1; st.Cycle != "G80" || st.Length != "G49" || st.Radius != "G40"; i++ {
+		if i >= len(p.lines) {
+			return -1, noSetup
+		}
+		l := p.lines[i]
+		if l.Bad || l.Macro || l.Sub || l.Percent {
+			return -1, noSetup
+		}
+		for _, w := range l.Words {
+			if w.Letter != 'N' && !(w.Letter == 'G' && (w.Value == 40 || w.Value == 49 || w.Value == 80)) {
+				return -1, noSetup
+			}
+		}
+		st, _, _ = advance(st, l, p.profile)
+		if st.Uncertain {
+			return -1, noSetup
+		}
 	}
 	if st.Return == "" {
 		return at, setupInheritsReturn
@@ -115,24 +137,28 @@ func (p *Program) attachHeads(cuts []change) {
 		first := cuts[i-1].end + 1
 		st := p.steps[c.start].before
 		tail := p.tailAt(st.SafeZ)
-		at, setup := p.sourceHead(first, c.start, tail)
+		at, setup := p.sourceHead(first, *c, tail)
 		if at < 0 && st.Return != "" {
 			// Only an exact template containing the effective G98/G99
 			// can stand in for a complete source setup.
 			at = p.matchBefore(first, c.start, p.modalHead(st, ""))
 			setup = completeSetup
 		}
-		if at <= 0 || p.lines[at-1].openComment {
+		if at <= 0 || p.lines[at-1].openComment || p.matchBefore(first, at, tail) < 0 {
 			continue
 		}
-		end := at
-		if end > first && blockText(p.lines[end-1]) == "M01" {
-			end--
+		// Only standalone optional stops directly following the tail
+		// are separators. A stop inside the head belongs to this tool.
+		for j := at; j < c.start && trailer(p.lines[j]); j++ {
+			if p.lines[j].has('M', 1) {
+				at = j + 1
+			}
 		}
-		if p.matchBefore(first, end, tail) >= 0 {
-			c.start = at
-			c.setup = setup
+		if p.lines[at-1].openComment {
+			continue
 		}
+		c.start = at
+		c.setup = setup
 	}
 }
 

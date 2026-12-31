@@ -19,6 +19,7 @@ type State struct {
 	X, Y, Z                                                Axis
 	SafeZ                                                  string
 	Uncertain                                              bool
+	cycleStartKnown                                        bool
 }
 type step struct {
 	before State
@@ -100,6 +101,7 @@ func arcIssue(l Line, start, end State) string {
 }
 
 func advance(s State, l Line, p profile) (State, []string, bool) {
+	old := s
 	var warnings []string
 	fail := func(msg string) { warnings = append(warnings, msg); s.Uncertain = true }
 	if l.invalidInteger != 0 {
@@ -107,8 +109,11 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 	} else if l.Bad {
 		fail("无法解析或含条件跳段")
 	}
-	if l.toolWords > 1 {
-		fail("同一行有多个 T 字，刀号待定")
+	if l.toolWords > 0 {
+		s.Pending = selectedTool(l)
+		if l.toolWords > 1 && s.Pending == 0 {
+			fail("同一行有多个 T 字，无法确认同一刀号，刀号待定")
+		}
 	}
 	if l.Macro || l.Sub {
 		fail("宏或子程序依赖，须核查完整程序")
@@ -122,10 +127,9 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 		*ptr = v
 	}
 	rigid := false
-	old := s
 	for _, w := range l.Words {
 		k, v := w.Letter, w.Value
-		if strings.IndexByte("NTHDSFXYZOIJKRPQL", k) >= 0 {
+		if strings.IndexByte("NHDSFXYZOIJKRPQL", k) >= 0 {
 			if seen[string(k)] {
 				fail("重复地址 " + string(k))
 			}
@@ -138,11 +142,6 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 		}
 		switch k {
 		case 'T':
-			if l.toolWords == 1 {
-				s.Pending = int(v)
-			} else {
-				s.Pending = 0
-			}
 			if v <= 0 {
 				fail("刀号无效")
 			}
@@ -260,12 +259,24 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 	if (l.has('M', 3) || l.has('M', 4)) && number(s.Speed) <= 0 {
 		fail("启动主轴时转速未知或为零")
 	}
-	if s.cycleOn() && seen["循环"] {
+	// The current Z becomes unknown after drilling. Keep the proof of
+	// the initial height separately. Switching back to an old frame or
+	// writing a new hole depth does not re-establish a positioning Z.
+	switch {
+	case !s.cycleOn():
+		s.cycleStartKnown = false
+	case seen["循环"]:
 		if !l.any("Z") || !l.any("R") {
 			fail("固定循环缺 Z 或 R，不能确定孔底或返回面")
 		}
-		if !old.Z.Known || !sameZFrame(old, s) {
+		s.cycleStartKnown = old.Z.Known && sameZFrame(old, s)
+		if !s.cycleStartKnown {
 			fail("固定循环起始高度未知")
+		}
+	default:
+		s.cycleStartKnown = old.cycleStartKnown && sameZFrame(old, s)
+		if !s.cycleStartKnown && l.any("XYZ") {
+			fail("固定循环续孔起始高度未知，须核对刀长补偿、工件坐标和返回高度")
 		}
 	}
 	if s.Cycle == "G83" && (seen["循环"] || seen["Q"]) {

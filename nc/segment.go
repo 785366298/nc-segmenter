@@ -111,11 +111,23 @@ func uncertainBoundary(l Line) bool {
 }
 
 func selectedTool(l Line) int {
-	if l.toolWords != 1 || l.Bad || l.Macro || l.Sub {
+	if l.toolWords == 0 || l.Bad || l.Macro || l.Sub {
 		return 0
 	}
-	t, _ := l.get('T')
-	return int(t.Value)
+	// T words are validated unsigned integers. Repetitions of one
+	// positive number select it once, irrespective of leading zeros.
+	tool := 0
+	for _, w := range l.Words {
+		if w.Letter != 'T' {
+			continue
+		}
+		n := int(w.Value)
+		if n <= 0 || tool != 0 && n != tool {
+			return 0
+		}
+		tool = n
+	}
+	return tool
 }
 
 // Resolve the tool first so that advance can record it at the end of the
@@ -193,7 +205,7 @@ func (p *Program) changeLine(i int) bool {
 			continue
 		}
 		switch w.code() {
-		case s.Distance, s.Plane, s.Work, s.Units, s.FeedMode, s.Return:
+		case s.Distance, s.Plane, s.Work, s.Units, s.FeedMode, s.Return, s.Motion, s.Radius, s.Length:
 		default:
 			return false
 		}

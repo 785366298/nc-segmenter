@@ -50,26 +50,45 @@ func (p *Program) matchBefore(first, end int, rows []string) int {
 	return end
 }
 
-// A source file can spell its modal setup in any order or across blocks.
-// Recognize only a self-contained, non-moving setup. Never borrow a
-// cancellation from this setup as proof of a safe cut in the first file.
-func (p *Program) sourceHead(first, end int) int {
+type modalSetup uint8
+
+const (
+	noSetup modalSetup = iota
+	setupInheritsReturn
+	completeSetup
+)
+
+// Boundary ownership and standalone completeness are different questions.
+// A non-moving prologue belongs to this tool even when it relies on the
+// previous tool's G98/G99. Replay it from an empty state to detect that.
+func (p *Program) sourceHead(first, end int, tail []string) (int, modalSetup) {
 	at := end
 	var st State
 	for at > first {
 		l := p.lines[at-1]
-		if l.Bad || l.Sub || l.Macro || l.Percent || l.any("MOTHDXYZIJKRPL") {
+		if l.Bad || l.Sub || l.Macro || l.Percent || l.any("OTHDXYZIJKRPL") {
+			break
+		}
+		// M05/M09 may also be the last blocks of the previous safety
+		// tail. Stop at the complete template before consuming them.
+		if l.any("M") && p.matchBefore(first, at, tail) >= 0 {
+			break
+		}
+		if l.has('M', 1) {
 			break
 		}
 		if l.any("Q") && !l.has('G', 5.1) {
-			return -1
+			return -1, noSetup
 		}
 		for _, w := range l.Words {
+			if w.Letter == 'M' && w.Value != 5 && w.Value != 9 {
+				return -1, noSetup
+			}
 			if w.Letter == 'G' {
 				switch w.Value {
 				case 0, 1, 5.1, 61.1, 17, 18, 19, 20, 21, 40, 49, 54, 55, 56, 57, 58, 59, 80, 90, 91, 94, 95, 98, 99:
 				default:
-					return -1
+					return -1, noSetup
 				}
 			}
 		}
@@ -80,9 +99,12 @@ func (p *Program) sourceHead(first, end int) int {
 	}
 	if st.Uncertain || st.Work == "" || st.Units == "" || st.Plane == "" || st.FeedMode == "" ||
 		st.Distance == "" || st.Cycle != "G80" || st.Length != "G49" || st.Radius != "G40" {
-		return -1
+		return -1, noSetup
 	}
-	return at
+	if st.Return == "" {
+		return at, setupInheritsReturn
+	}
+	return at, completeSetup
 }
 
 // Associate a complete head following a verified tail with the new change,
@@ -92,9 +114,13 @@ func (p *Program) attachHeads(cuts []change) {
 		c := &cuts[i]
 		first := cuts[i-1].end + 1
 		st := p.steps[c.start].before
-		at := p.sourceHead(first, c.start)
-		if at < 0 {
+		tail := p.tailAt(st.SafeZ)
+		at, setup := p.sourceHead(first, c.start, tail)
+		if at < 0 && st.Return != "" {
+			// Only an exact template containing the effective G98/G99
+			// can stand in for a complete source setup.
 			at = p.matchBefore(first, c.start, p.modalHead(st, ""))
+			setup = completeSetup
 		}
 		if at <= 0 || p.lines[at-1].openComment {
 			continue
@@ -103,9 +129,9 @@ func (p *Program) attachHeads(cuts []change) {
 		if end > first && blockText(p.lines[end-1]) == "M01" {
 			end--
 		}
-		if p.matchBefore(first, end, p.tailAt(st.SafeZ)) >= 0 {
+		if p.matchBefore(first, end, tail) >= 0 {
 			c.start = at
-			c.hasHead = true
+			c.setup = setup
 		}
 	}
 }

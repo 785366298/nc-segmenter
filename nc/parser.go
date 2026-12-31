@@ -169,10 +169,10 @@ func lex(l *Line, i, depth int) int {
 				i++
 			}
 			keyword := strings.ToUpper(s[start:i])
-			// In compact conditionals the next G/M address can directly
-			// follow THEN or ELSE. Lex it separately for dialect conflicts.
+			// Expose compact conditional addresses for dialect detection
+			// and tool pairing. The block remains conditional.
 			switch keyword {
-			case "THENG", "THENM", "ELSEG", "ELSEM":
+			case "THENG", "THENM", "THENT", "ELSEG", "ELSEM", "ELSET":
 				i--
 				l.Macro = true
 			case "IF", "THEN", "WHILE", "DO", "END", "GOTO", "ELSE", "ENDIF":

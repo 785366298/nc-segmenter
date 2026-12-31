@@ -80,7 +80,12 @@ func (m *model) detail(i int) string {
 	if c.First == 1 {
 		b.WriteString("\n从原程序头开始\n")
 	} else {
-		fmt.Fprintf(&b, "\n切点前状态\n%s %s %s %s %s %s\nT%d  %s H%s  %s D%s\nS%s %s F%s %s\n", s.Units, s.Work, s.Distance, s.Plane, s.FeedMode, s.Cycle, s.Tool, s.Length, s.H, s.Radius, s.D, s.Speed, s.Spindle, s.Feed, s.Coolant)
+		mode := s.Return
+		if mode == "" {
+			mode = "未知"
+		}
+		fmt.Fprintf(&b, "\n切点前状态\n%s %s %s %s %s %s\n固定循环返回方式 %s\n", s.Units, s.Work, s.Distance, s.Plane, s.FeedMode, s.Cycle, mode)
+		fmt.Fprintf(&b, "T%d  %s H%s  %s D%s\nS%s %s F%s %s\n", s.Tool, s.Length, s.H, s.Radius, s.D, s.Speed, s.Spindle, s.Feed, s.Coolant)
 	}
 	fmt.Fprintf(&b, "\n原始段落（只读）\n%s", p.Original(c.Number))
 	return b.String()

@@ -110,8 +110,15 @@ func (p *Program) setup(s *segment) {
 	if s.firstChange.preload && x.Pending > 0 {
 		preload = "T" + strconv.Itoa(x.Pending)
 	}
-	if !s.firstChange.hasHead {
+	switch s.firstChange.setup {
+	case noSetup:
 		s.head = p.modalHead(x, preload)
+	case setupInheritsReturn:
+		// Restore only the missing group. The source still establishes
+		// its own work offset, units and cancellations in original order.
+		if x.Return != "" {
+			s.head = []string{x.Return}
+		}
 	}
 	values := map[string]string{
 		"{speed}": addr("S", x.Speed), "{spindle}": x.Spindle, "{coolant}": x.Coolant,
@@ -218,13 +225,20 @@ type part struct {
 // Re-read the composed body up to (but excluding) the generated tail.
 // The head and resume templates cannot contain axis or arc words, so
 // motion blocks still correspond one-to-one with the original lines.
-// A later G54 can mask a wrong work offset at an earlier cut.
-func (v part) verifyWork(body string, emitted *State) error {
+// Later resets can mask a wrong work offset or return mode at a hole.
+func (v part) verifyModes(body string, emitted *State) error {
 	p, s := v.p, v.s
 	check := func(n int) error {
 		want := p.steps[n].before
 		if want.Work != "" && emitted.Work != want.Work || want.Units != "" && emitted.Units != want.Units {
 			return fmt.Errorf("%s L%d 输出工件坐标或单位与源段不一致，禁止导出", p.name, n)
+		}
+		if want.Return != "" && emitted.Return != want.Return {
+			got := emitted.Return
+			if got == "" {
+				got = "未知"
+			}
+			return fmt.Errorf("%s L%d 固定循环返回方式与源段不一致（源段 %s，拟输出 %s），禁止导出", p.name, n, want.Return, got)
 		}
 		return nil
 	}
@@ -236,7 +250,7 @@ func (v part) verifyWork(body string, emitted *State) error {
 		}
 	}
 	for _, l := range Parse([]byte(body)) {
-		// Only G words can change the two modal groups being checked.
+		// Only G words can change the modal groups being checked.
 		if l.any("G") {
 			*emitted, _, _ = advance(*emitted, l, p.profile)
 		}
@@ -296,6 +310,7 @@ func compose(parts []part, o Options, program int) (string, string, error) {
 		}
 		leadEnd := -1
 		tailFrom := -1
+		lastReturn := ""
 		for j := s.First - 1; j < s.Last; j++ {
 			l := p.lines[j]
 			if j+1 == s.tailLine {
@@ -307,12 +322,16 @@ func compose(parts []part, o Options, program int) (string, string, error) {
 				afterChange = nil
 			}
 			a := p.steps[j+1].before
+			if a.cycleOn() && l.any("XYZ") && a.Return != lastReturn {
+				fmt.Fprintf(&review, "原文 L%d 固定循环返回方式 %s\n", j+1, a.Return)
+				lastReturn = a.Return
+			}
 			if leadEnd < 0 && j >= s.firstChange.end && (cuttingBlock(l, a) || j == s.Last-1) {
 				leadEnd = b.text.Len()
 			}
 		}
-		// Neither a generated safety tail nor M01 changes units or work.
-		if err := v.verifyWork(b.text.String()[from:], &emitted); err != nil {
+		// Generated tails and M01 preserve units, work offset and G98/G99.
+		if err := v.verifyModes(b.text.String()[from:], &emitted); err != nil {
 			return "", "", err
 		}
 		fmt.Fprintf(&review, "段末单位 %s  工件坐标 %s  设定安全 Z%s\n", emitted.Units, emitted.Work, s.End.SafeZ)

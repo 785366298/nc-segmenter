@@ -38,7 +38,8 @@ func (c Card) ToolLabel() string {
 
 type change struct {
 	start, at, end, tool int // indexes inclusive
-	preload, hasHead     bool
+	preload              bool
+	setup                modalSetup
 	ambiguity, barrier   string
 }
 type segment struct {
@@ -109,64 +110,109 @@ func uncertainBoundary(l Line) bool {
 		l.has('G', 49) && (l.has('G', 43) || l.has('G', 44))
 }
 
+func selectedTool(l Line) int {
+	if l.toolWords != 1 || l.Bad || l.Macro || l.Sub {
+		return 0
+	}
+	t, _ := l.get('T')
+	return int(t.Value)
+}
+
+// Resolve the tool first so that advance can record it at the end of the
+// change. Whether an earlier T can travel with M06 needs the modal snapshots.
 func changes(ls []Line) []change {
 	var out []change
-	firstT, pending, prev := -1, -1, -1
+	firstT := -1
 	for i := 0; i < len(ls); i++ {
 		l := ls[i]
-		if insignificant(l) {
-			continue
+		if l.toolWords > 0 && firstT < 0 {
+			firstT = i
 		}
-		hasT := l.toolWords > 0
 		if !l.has('M', 6) {
-			if hasT {
-				if firstT < 0 {
-					firstT = i
-				}
-				pending = i
-			}
-			prev = i
 			continue
 		}
 		c := change{start: i, at: i, end: i}
-		toolLine := i
-		switch {
-		case hasT:
-			// A pending selection and this inline T are both candidates.
-		case pending >= 0:
-			toolLine = pending
-			if pending == prev && !ls[pending].any("XYZGM") {
-				c.start = pending
-			} else {
-				c.preload = true
-			}
-		default:
+		if firstT < 0 {
+			// M06 followed by T on the next executable line.
 			j := i + 1
 			for j < len(ls) && insignificant(ls[j]) {
 				j++
 			}
-			if j < len(ls) && !ls[j].has('M', 6) && !ls[j].any("XYZ") {
-				if ls[j].toolWords > 0 {
-					c.end = j
-					toolLine = j
-					i = j
+			if j < len(ls) && ls[j].toolWords > 0 && !ls[j].has('M', 6) && !ls[j].any("XYZ") {
+				firstT, c.end, i = j, j, j
+			}
+		}
+		conflict := -1
+		if firstT >= 0 {
+			c.start = min(firstT, c.at)
+			c.tool = selectedTool(ls[firstT])
+			for j := firstT + 1; j <= c.at; j++ {
+				if ls[j].toolWords > 0 && (c.tool == 0 || selectedTool(ls[j]) != c.tool) {
+					conflict, c.tool = j, 0
+					break
 				}
 			}
 		}
-		candidate := ls[toolLine]
-		conflict := firstT >= 0 && firstT != toolLine
-		if !conflict && candidate.toolWords == 1 && !candidate.Bad && !candidate.Macro && !l.Bad && !l.Macro {
-			t, _ := candidate.get('T')
-			c.tool = int(t.Value)
+		if l.Bad || l.Macro || l.Sub {
+			c.tool = 0
 		}
-		if c.tool <= 0 || c.preload || c.end > c.at && candidate.any("GM") {
+		if c.tool == 0 || c.end > c.at && ls[c.end].any("GM") {
 			where := fmt.Sprintf("L%d M06", c.at+1)
-			if conflict {
-				where += fmt.Sprintf("，L%d 与 L%d 的 T 字冲突", firstT+1, toolLine+1)
-			} else if toolLine != c.at {
-				where += fmt.Sprintf("，L%d 的 T 字", toolLine+1)
+			if conflict >= 0 {
+				where += fmt.Sprintf("，L%d 与 L%d 的 T 字冲突", firstT+1, conflict+1)
+			} else if firstT >= 0 && firstT != c.at {
+				where += fmt.Sprintf("，L%d 的 T 字", firstT+1)
 			}
 			c.ambiguity = where + "，换刀或预选刀不明确，须核对"
+		}
+		firstT = -1
+		out = append(out, c)
+	}
+	return out
+}
+
+// Only already effective, non-moving modal words may bridge T and M06.
+// Check each block separately so a change and a later reset cannot cancel out.
+func (p *Program) changeLine(i int) bool {
+	l := p.lines[i]
+	if insignificant(l) {
+		return true
+	}
+	if l.Bad || l.Macro || l.Sub || l.Percent {
+		return false
+	}
+	if l.toolWords > 0 && !l.any("XYZIJKRGM") {
+		return true
+	}
+	s := p.steps[i].before
+	if s.Uncertain || p.steps[i].rigid || len(p.steps[i].issues) > 0 {
+		return false
+	}
+	for _, w := range l.Words {
+		if w.Letter == 'N' || w.Letter == 'T' {
+			continue
+		}
+		switch w.code() {
+		case s.Distance, s.Plane, s.Work, s.Units, s.FeedMode, s.Return:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Program) resolveStarts(cuts []change) {
+	ls := p.lines
+	for i := range cuts {
+		c := &cuts[i]
+		for j := c.start; j < c.at; j++ {
+			if !p.changeLine(j) {
+				if c.ambiguity == "" {
+					c.ambiguity = fmt.Sprintf("L%d M06，L%d 的 T 字，换刀或预选刀不明确，须核对", c.at+1, c.start+1)
+				}
+				c.start, c.preload = c.at, c.tool > 0
+				break
+			}
 		}
 		// If the change follows ')' on the same line, keep the entire
 		// comment with it. Never split an executable block in two.
@@ -182,11 +228,7 @@ func changes(ls []Line) []change {
 			}
 			c.start--
 		}
-		firstT, pending = -1, -1
-		prev = i
-		out = append(out, c)
 	}
-	return out
 }
 
 func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string) (*Program, error) {
@@ -245,6 +287,7 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		}
 	}
 	p.steps[len(p.lines)].before = st
+	p.resolveStarts(cuts)
 	p.attachHeads(cuts)
 	if len(cuts) == 0 {
 		cuts = []change{{at: -1, end: -1}}

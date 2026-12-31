@@ -49,21 +49,27 @@ func cycle(g float64) bool {
 
 // Center offsets are relative to the start and must define a nonzero
 // radius in the selected plane. R arcs also need a realizable chord.
-func arcBasis(l Line, start, end State) bool {
+func arcIssue(l Line, start, end State) string {
+	const invalid = "圆弧缺少有效的平面内圆心或半径，须核对平面、I/J/K 和 R"
 	var u, v int
+	var normal byte
 	switch end.Plane {
 	case "G17":
-		u, v = 0, 1
+		u, v, normal = 0, 1, 'K'
 	case "G18":
-		u, v = 0, 2
+		u, v, normal = 0, 2, 'J'
 	case "G19":
-		u, v = 1, 2
+		u, v, normal = 1, 2, 'I'
 	default:
-		return false
+		return invalid
+	}
+	// The decimal spelling can be nonzero even if float64 underflows.
+	if w, ok := l.get(normal); ok && strings.ContainsAny(w.Text, "123456789") {
+		return fmt.Sprintf("圆弧 %s 平面外圆心字 %c%s 非零，须核对加工平面和圆心", end.Plane, normal, w.Text)
 	}
 	a, b := start.axes(), end.axes()
 	if !a[u].Known || !a[v].Known || !b[u].Known || !b[v].Known || !sameZFrame(start, end) {
-		return false
+		return invalid
 	}
 	du, dv := b[u].Value-a[u].Value, b[v].Value-a[v].Value
 	// Allow for floating point arithmetic only. Do not assume a
@@ -74,17 +80,23 @@ func arcBasis(l Line, start, end State) bool {
 	roundoff := 4 * (math.Nextafter(scale, math.Inf(1)) - scale)
 	if r, ok := l.get('R'); ok {
 		if r.Value == 0 || l.any("IJK") {
-			return false
+			return invalid
 		}
 		chord := math.Hypot(du, dv)
 		diameter := 2 * math.Abs(r.Value)
-		return chord > 0 && chord <= diameter*(1+1e-12)+roundoff
+		if chord > 0 && chord <= diameter*(1+1e-12)+roundoff {
+			return ""
+		}
+		return invalid
 	}
 	i, _ := l.get("IJK"[u])
 	j, _ := l.get("IJK"[v])
 	from := math.Hypot(i.Value, j.Value)
 	to := math.Hypot(du-i.Value, dv-j.Value)
-	return from > 0 && to > 0 && math.Abs(from-to) <= from*1e-12+roundoff
+	if from > 0 && to > 0 && math.Abs(from-to) <= from*1e-12+roundoff {
+		return ""
+	}
+	return invalid
 }
 
 func advance(s State, l Line, p profile) (State, []string, bool) {
@@ -255,9 +267,6 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 		if !old.Z.Known || !sameZFrame(old, s) {
 			fail("固定循环起始高度未知")
 		}
-		if s.Plane != "G17" {
-			fail("非 XY 平面固定循环，须复核加工轴")
-		}
 	}
 	if s.Cycle == "G83" && (seen["循环"] || seen["Q"]) {
 		if q, ok := l.get('Q'); !ok || q.Value <= 0 {
@@ -289,6 +298,9 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 	}
 	arc := s.Motion == "G2" || s.Motion == "G3"
 	if l.any("XYZ") || arc && l.any("IJKR") || s.cycleOn() && seen["循环"] {
+		if s.cycleOn() && s.Plane != "G17" {
+			fail("非 XY 平面固定循环，须复核加工轴")
+		}
 		if s.Distance == "" || s.Plane == "" || s.Work == "" || s.Units == "" || s.FeedMode == "" {
 			warnings = append(warnings, "运动前缺单位、平面、坐标系、距离或进给模式")
 		}
@@ -302,8 +314,10 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 			fail("运动方式未知")
 		}
 		if s.Motion != "G0" || s.cycleOn() {
-			if arc && !arcBasis(l, old, s) {
-				fail("圆弧缺少有效的平面内圆心或半径，须核对平面、I/J/K 和 R")
+			if arc {
+				if issue := arcIssue(l, old, s); issue != "" {
+					fail(issue)
+				}
 			}
 			if !s.cycleOn() && (!old.X.Known || !old.Y.Known || !old.Z.Known || !sameZFrame(old, s)) {
 				warnings = append(warnings, "切削起点不完整")
@@ -348,8 +362,7 @@ func (e Estimate) ZText() string {
 func estimate(ls []Line, steps []step) Estimate {
 	var e Estimate
 	timeOK, zOK, cut := true, true, false
-	var units, work string
-	var compensated State
+	var minimum, compensated State
 	for i, l := range ls {
 		b, a := steps[i].before, steps[i+1].before
 		if a.Uncertain || a.cycleOn() || steps[i].rigid {
@@ -382,11 +395,16 @@ func estimate(ls []Line, steps []step) Estimate {
 			continue
 		}
 		if l.any("Z") {
-			if !a.Z.Known || a.Work == "" || a.Units == "" || units != "" && (units != a.Units || work != a.Work) {
+			if !a.Z.Known || a.Work == "" || a.Units == "" || e.ZKnown && (minimum.Units != a.Units || minimum.Work != a.Work) {
 				zOK = false
 			}
-			units, work = a.Units, a.Work
 			if !e.ZKnown || a.Z.Value < e.MinZ {
+				// An absolute clearance after G49 can establish the end
+				// position. It cannot establish a new low across frames.
+				if compensated.lengthOn() && !a.lengthOn() {
+					zOK = false
+				}
+				minimum = a
 				e.MinZ = a.Z.Value
 				e.ZKnown = true
 			}
@@ -413,6 +431,11 @@ func estimate(ls []Line, steps []step) Estimate {
 		}
 	}
 	e.TimeKnown = cut && timeOK && !math.IsInf(e.Minutes, 0)
+	// Likewise, a low reached before G43/G44 cannot supply the depth
+	// of compensated work. A higher setup clearance is harmless here.
+	if compensated.lengthOn() && !sameZFrame(minimum, compensated) {
+		zOK = false
+	}
 	e.ZKnown = e.ZKnown && zOK
 	return e
 }

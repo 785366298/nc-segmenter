@@ -50,16 +50,52 @@ func (p *Program) matchBefore(first, end int, rows []string) int {
 	return end
 }
 
-// After importing independent files a complete generated modal prologue
-// can follow a previous tail. Associate that prologue with its own change,
+// A source file can spell its modal setup in any order or across blocks.
+// Recognize only a self-contained, non-moving setup. Never borrow a
+// cancellation from this setup as proof of a safe cut in the first file.
+func (p *Program) sourceHead(first, end int) int {
+	at := end
+	var st State
+	for at > first {
+		l := p.lines[at-1]
+		if l.Bad || l.Sub || l.Macro || l.Percent || l.any("MOTHDXYZIJKRPL") {
+			break
+		}
+		if l.any("Q") && !l.has('G', 5.1) {
+			return -1
+		}
+		for _, w := range l.Words {
+			if w.Letter == 'G' {
+				switch w.Value {
+				case 0, 1, 5.1, 61.1, 17, 18, 19, 20, 21, 40, 49, 54, 55, 56, 57, 58, 59, 80, 90, 91, 94, 95, 98, 99:
+				default:
+					return -1
+				}
+			}
+		}
+		at--
+	}
+	for _, l := range p.lines[at:end] {
+		st, _, _ = advance(st, l, p.profile)
+	}
+	if st.Uncertain || st.Work == "" || st.Units == "" || st.Plane == "" || st.FeedMode == "" ||
+		st.Distance == "" || st.Cycle != "G80" || st.Length != "G49" || st.Radius != "G40" {
+		return -1
+	}
+	return at
+}
+
+// Associate a complete head following a verified tail with the new change,
 // without moving any source lines or manufacturing a new cut.
 func (p *Program) attachHeads(cuts []change) {
 	for i := 1; i < len(cuts); i++ {
 		c := &cuts[i]
 		first := cuts[i-1].end + 1
 		st := p.steps[c.start].before
-		head := p.modalHead(st, "")
-		at := p.matchBefore(first, c.start, head)
+		at := p.sourceHead(first, c.start)
+		if at < 0 {
+			at = p.matchBefore(first, c.start, p.modalHead(st, ""))
+		}
 		if at <= 0 || p.lines[at-1].openComment {
 			continue
 		}
@@ -99,21 +135,19 @@ func (p *Program) checkTail(s *segment) {
 	// Be more inclusive when warning than when suppressing generation.
 	// In particular, different Z spellings, heights or cancel orders must
 	// not hide a second retract. Never deduplicate source actions.
-	lastRetract := ""
-	for _, l := range p.lines[first:end] {
-		if !l.any("XYZ") {
+	for i := first; i < end; i++ {
+		l := p.lines[i]
+		if !l.any("XYZ") && !cuttingBlock(l, p.steps[i+1].before) {
 			continue
 		}
-		if l.has('G', 0) && l.has('G', 90) && l.any("Z") && !l.any("XY") {
-			if lastRetract != "" {
-				s.repeated = true
-				s.tailNotice = lastRetract
-				return
+		a := p.steps[i+1].before
+		if a.Motion == "G0" && a.Distance == "G90" && !a.cycleOn() && l.any("Z") && !l.any("XY") {
+			if s.lastRetract != 0 {
+				s.repeated = s.lastRetract
 			}
-			lastRetract = l.Raw
+			s.lastRetract = i + 1
 		} else {
-			lastRetract = ""
+			s.lastRetract = 0
 		}
 	}
-	s.tailNotice = lastRetract
 }

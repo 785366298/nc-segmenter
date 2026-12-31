@@ -24,6 +24,7 @@ type Line struct {
 	Percent         bool
 	percentAt       int
 	openComment     bool
+	startedComment  bool // a top-level '(' on this line, even after a ')'
 	continues       bool
 	conditional     bool
 	invalidInteger  byte
@@ -109,6 +110,7 @@ func lex(l *Line, i, depth int) int {
 			// that a comment was left open.
 			start := i
 			if depth == 0 {
+				l.startedComment = true
 				i++
 				start++
 				depth++
@@ -166,7 +168,13 @@ func lex(l *Line, i, depth int) int {
 			for i < len(s) && upper(s[i]) >= 'A' && upper(s[i]) <= 'Z' {
 				i++
 			}
-			switch strings.ToUpper(s[start:i]) {
+			keyword := strings.ToUpper(s[start:i])
+			// In compact conditionals the next G/M address can directly
+			// follow THEN or ELSE. Lex it separately for dialect conflicts.
+			switch keyword {
+			case "THENG", "THENM", "ELSEG", "ELSEM":
+				i--
+				l.Macro = true
 			case "IF", "THEN", "WHILE", "DO", "END", "GOTO", "ELSE", "ENDIF":
 				l.Macro = true
 			default:

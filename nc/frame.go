@@ -17,7 +17,7 @@ func (p *Program) checkFrames() ([]string, error) {
 	seenBlock := false
 	for i, l := range p.lines {
 		n := i + 1
-		if l.openComment && (i == 0 || !p.lines[i-1].openComment) {
+		if l.openComment && l.startedComment {
 			comment = n
 		}
 		if l.Bad && firstBad == 0 {

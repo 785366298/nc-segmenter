@@ -37,18 +37,19 @@ func (c Card) ToolLabel() string {
 }
 
 type change struct {
-	start, at, end, tool   int // indexes inclusive
-	preload, ambiguous     bool
-	insideComment, hasHead bool
+	start, at, end, tool int // indexes inclusive
+	preload, hasHead     bool
+	ambiguity, barrier   string
 }
 type segment struct {
 	Card
 	firstChange  change
 	head, resume []string
-	resumeError  string
+	insertAfter  int // last source line before post-change restoration, zero based
+	insertError  string
 	tailLine     int
-	repeated     bool
-	tailNotice   string
+	repeated     int // source line in an existing pair of rapid Z moves
+	lastRetract  int // final source movement, if it is a rapid absolute Z
 }
 
 func (p *Program) Name() string     { return p.name }
@@ -110,8 +111,7 @@ func uncertainBoundary(l Line) bool {
 
 func changes(ls []Line) []change {
 	var out []change
-	pending, prev := -1, -1
-	ambiguous := false
+	firstT, pending, prev := -1, -1, -1
 	for i := 0; i < len(ls); i++ {
 		l := ls[i]
 		if insignificant(l) {
@@ -120,26 +120,25 @@ func changes(ls []Line) []change {
 		hasT := l.toolWords > 0
 		if !l.has('M', 6) {
 			if hasT {
-				ambiguous = pending >= 0
+				if firstT < 0 {
+					firstT = i
+				}
 				pending = i
 			}
 			prev = i
 			continue
 		}
-		c := change{start: i, at: i, end: i, ambiguous: ambiguous || l.Bad}
+		c := change{start: i, at: i, end: i}
 		toolLine := i
 		switch {
 		case hasT:
-			if pending >= 0 {
-				c.ambiguous = true
-			}
+			// A pending selection and this inline T are both candidates.
 		case pending >= 0:
 			toolLine = pending
 			if pending == prev && !ls[pending].any("XYZGM") {
 				c.start = pending
 			} else {
 				c.preload = true
-				c.ambiguous = true
 			}
 		default:
 			j := i + 1
@@ -150,29 +149,40 @@ func changes(ls []Line) []change {
 				if ls[j].toolWords > 0 {
 					c.end = j
 					toolLine = j
-					c.ambiguous = c.ambiguous || ls[j].Bad || ls[j].any("GM")
 					i = j
 				}
 			}
 		}
-		if ls[toolLine].toolWords == 1 {
-			t, _ := ls[toolLine].get('T')
+		candidate := ls[toolLine]
+		conflict := firstT >= 0 && firstT != toolLine
+		if !conflict && candidate.toolWords == 1 && !candidate.Bad && !candidate.Macro && !l.Bad && !l.Macro {
+			t, _ := candidate.get('T')
 			c.tool = int(t.Value)
 		}
-		if c.tool <= 0 {
-			c.ambiguous = true
+		if c.tool <= 0 || c.preload || c.end > c.at && candidate.any("GM") {
+			where := fmt.Sprintf("L%d M06", c.at+1)
+			if conflict {
+				where += fmt.Sprintf("，L%d 与 L%d 的 T 字冲突", firstT+1, toolLine+1)
+			} else if toolLine != c.at {
+				where += fmt.Sprintf("，L%d 的 T 字", toolLine+1)
+			}
+			c.ambiguity = where + "，换刀或预选刀不明确，须核对"
 		}
 		// If the change follows ')' on the same line, keep the entire
 		// comment with it. Never split an executable block in two.
+		block := c.start
 		for c.start > 0 && ls[c.start-1].openComment {
 			if !insignificant(ls[c.start-1]) {
-				c.insideComment = true
+				label := "刀号待定"
+				if c.tool > 0 {
+					label = fmt.Sprintf("T%02d", c.tool)
+				}
+				c.barrier = fmt.Sprintf("L%d 原指令与 L%d 的换刀块（%s，L%d M06）由跨行注释相连，无法按完整行保真切分，锁定为整段", c.start, block+1, label, c.at+1)
 				break
 			}
 			c.start--
 		}
-		pending = -1
-		ambiguous = false
+		firstT, pending = -1, -1
 		prev = i
 		out = append(out, c)
 	}
@@ -237,8 +247,8 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 	p.steps[len(p.lines)].before = st
 	p.attachHeads(cuts)
 	if len(cuts) == 0 {
-		cuts = []change{{at: -1, end: -1, ambiguous: true}}
-		global = append(global, "无明确 M06 换刀，整份保留")
+		cuts = []change{{at: -1, end: -1}}
+		global = append(global, fmt.Sprintf("L1–L%d 无明确 M06 换刀，整份保留", len(p.lines)))
 	}
 	counts := map[int]int{}
 	for j := 0; j < len(cuts); {
@@ -250,21 +260,28 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		}
 		item := segment{Card: Card{Number: len(p.segments) + 1, Tool: first.tool, Occurrence: counts[first.tool], First: start + 1, Start: p.steps[start].before}, firstChange: first}
 		item.Issues = append(item.Issues, global...)
-		if first.ambiguous {
-			item.Issues = append(item.Issues, "换刀或预选刀不明确，须核对")
+		if first.ambiguity != "" {
+			item.Issues = append(item.Issues, first.ambiguity)
 		}
 		j++
 		for ; j < len(cuts); j++ {
 			x := p.steps[cuts[j].start].before
-			if !globalLock && !cuts[j].insideComment && !x.cycleOn() && !x.radiusOn() && !x.lengthOn() && cuts[j].tool > 0 && cuts[j-1].tool > 0 {
+			if !globalLock && cuts[j].barrier == "" && !x.cycleOn() && !x.radiusOn() && !x.lengthOn() && cuts[j].tool > 0 && cuts[j-1].tool > 0 {
 				break
 			}
-			if cuts[j].tool == 0 {
+			if cuts[j].tool == 0 || cuts[j].barrier != "" {
 				item.Tool = 0
 			}
 			counts[cuts[j].tool]++
 			item.Locked = true
-			item.Issues = append(item.Issues, fmt.Sprintf("L%d 换刀跨循环、补偿、宏、子程序、注释或边界不明确，锁定为整段", cuts[j].at+1))
+			if cuts[j].ambiguity != "" {
+				item.Issues = append(item.Issues, cuts[j].ambiguity)
+			}
+			reason := cuts[j].barrier
+			if reason == "" {
+				reason = fmt.Sprintf("L%d 换刀跨循环、补偿、宏、子程序或边界不明确，锁定为整段", cuts[j].at+1)
+			}
+			item.Issues = append(item.Issues, reason)
 		}
 		if item.Tool == 0 {
 			item.Occurrence = 0

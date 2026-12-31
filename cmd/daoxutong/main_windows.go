@@ -131,7 +131,7 @@ func (a *window) refresh() {
 	msg(h, 0x184, 0, 0)
 	for i, r := range a.rows {
 		send.Call(h, 0x180, 0, uintptr(unsafe.Pointer(u(strconv.Itoa(i)))))
-		if !r.card.Red() {
+		if r.checkedByDefault() {
 			msg(h, 0x185, 1, uintptr(i))
 		}
 	}

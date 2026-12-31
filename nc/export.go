@@ -8,9 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
-const Version = "v1.0.1"
+const Version = "v1.0.2"
 
 type Selection struct {
 	Program *Program
@@ -77,9 +78,6 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 		for _, s := range p.segments {
 			if !chosen[s.Number] {
 				continue
-			}
-			if s.resumeError != "" && (!o.Merge || !chosen[s.Number-1]) {
-				return nil, fmt.Errorf("%s %s", p.name, s.resumeError)
 			}
 			if s.End.SafeZ == "" {
 				return nil, fmt.Errorf("请先填写安全 Z 并复核单位及其对应的坐标系")
@@ -165,7 +163,10 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, summary := compose(parts, o, o.ProgramNumber+i)
+		data, summary, err := compose(parts, o, o.ProgramNumber+i)
+		if err != nil {
+			return nil, err
+		}
 		fmt.Fprintf(&review, "\n──────── %s ────────\n%%\nO%04d\n%sM30\n%%\n", name, o.ProgramNumber+i, summary)
 		plan.outputs = append(plan.outputs, Output{name, data})
 	}
@@ -176,6 +177,30 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	fmt.Fprintf(&review, "\n确认记录  %s\n", plan.audit)
 	plan.review = review.String()
 	return plan, nil
+}
+
+// Review mixes UTF-8 interface text with byte-preserved NC lines. Keep
+// non-UTF-8 lines readable as byte escapes and preserve the exact stream
+// separately, since encoding/json replaces malformed UTF-8 in strings.
+func escapedReview(review string) string {
+	var b strings.Builder
+	for line := range strings.SplitAfterSeq(review, "\n") {
+		if utf8.ValidString(line) {
+			b.WriteString(line)
+			continue
+		}
+		for i := 0; i < len(line); i++ {
+			switch c := line[i]; {
+			case c >= 128:
+				fmt.Fprintf(&b, "\\x%02X", c)
+			case c == '\\':
+				b.WriteString(`\\`)
+			default:
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String()
 }
 
 // Write never opens an existing file for writing. If a name was taken after
@@ -193,10 +218,16 @@ func (t Ticket) Write(confirm, acceptRisk bool) ([]string, error) {
 	for _, out := range p.outputs {
 		hashes[out.Name] = fmt.Sprintf("%x", sha256.Sum256([]byte(out.Content)))
 	}
-	log, err := json.MarshalIndent(map[string]any{
+	record := map[string]any{
 		"version": Version, "approved_utc": time.Now().UTC(), "preview_confirmed": true, "risk_accepted": p.risky && acceptRisk,
-		"review": p.review, "sha256": hashes,
-	}, "", "  ")
+		"review": p.review, "review_encoding": "UTF-8", "sha256": hashes,
+	}
+	if !utf8.ValidString(p.review) {
+		record["review"] = escapedReview(p.review)
+		record["review_encoding"] = `UTF-8，非 UTF-8 行按 GBK/CP936 候选以 \xHH 表示高位字节，反斜杠双写。review_base64 保存完整预览原始字节`
+		record["review_base64"] = []byte(p.review)
+	}
+	log, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return nil, err
 	}

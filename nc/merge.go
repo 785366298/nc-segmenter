@@ -173,14 +173,19 @@ func (p *Program) setup(s *segment) {
 		}
 	}
 	s.resume = render(p.profile.Resume, values)
-	if len(s.resume) > 0 {
-		for i := s.firstChange.end; i+1 < s.Last && p.lines[i].openComment; i++ {
-			if !insignificant(p.lines[i+1]) {
-				s.resumeError = fmt.Sprintf("L%d 换刀注释闭合行含指令，无法在其前安全插入恢复指令", i+2)
-				s.Issues = append(s.Issues, s.resumeError)
-				break
+	// Both a deferred modal head and the mandatory post-M06 words must
+	// use this exact boundary. Only comment/label lines may be crossed.
+	s.insertAfter = s.firstChange.end
+	for p.lines[s.insertAfter].openComment {
+		next := s.insertAfter + 1
+		if next >= s.Last || !insignificant(p.lines[next]) {
+			s.insertError = fmt.Sprintf("L%d 换刀注释闭合行含指令，无法在其前安全插入换刀后的恢复指令", next+1)
+			if len(s.resume) > 0 {
+				s.Issues = append(s.Issues, s.insertError)
 			}
+			break
 		}
+		s.insertAfter = next
 	}
 }
 
@@ -210,7 +215,51 @@ type part struct {
 	s segment
 }
 
-func compose(parts []part, o Options, program int) (string, string) {
+// Re-read the composed body up to (but excluding) the generated tail.
+// The head and resume templates cannot contain axis or arc words, so
+// motion blocks still correspond one-to-one with the original lines.
+// A later G54 can mask a wrong work offset at an earlier cut.
+func (v part) verifyWork(body string, emitted *State) error {
+	p, s := v.p, v.s
+	check := func(n int) error {
+		want := p.steps[n].before
+		if want.Work != "" && emitted.Work != want.Work || want.Units != "" && emitted.Units != want.Units {
+			return fmt.Errorf("%s L%d 输出工件坐标或单位与源段不一致，禁止导出", p.name, n)
+		}
+		return nil
+	}
+	const axes = "XYZIJKR"
+	next := s.First
+	skipSetup := func() {
+		for next <= s.Last && !p.lines[next-1].any(axes) {
+			next++
+		}
+	}
+	for _, l := range Parse([]byte(body)) {
+		// Only G words can change the two modal groups being checked.
+		if l.any("G") {
+			*emitted, _, _ = advance(*emitted, l, p.profile)
+		}
+		if !l.any(axes) {
+			continue
+		}
+		skipSetup()
+		if next > s.Last {
+			return fmt.Errorf("%s L%d 之前出现额外运动块，禁止导出", p.name, s.Last)
+		}
+		if err := check(next); err != nil {
+			return err
+		}
+		next++
+	}
+	skipSetup()
+	if next <= s.Last {
+		return fmt.Errorf("%s L%d 输出缺少原运动块，禁止导出", p.name, next)
+	}
+	return check(s.Last)
+}
+
+func compose(parts []part, o Options, program int) (string, string, error) {
 	first, last := parts[0].p, parts[len(parts)-1].p
 	b := composer{eol: first.eol}
 	if o.Renumber {
@@ -221,6 +270,7 @@ func compose(parts []part, o Options, program int) (string, string) {
 	}
 	b.generated([]string{"%", fmt.Sprintf("O%04d", program)})
 	var review strings.Builder
+	var emitted State
 	for i, v := range parts {
 		p, s := v.p, v.s
 		adjacent := func(j int) bool {
@@ -229,24 +279,22 @@ func compose(parts []part, o Options, program int) (string, string) {
 		b.eol = p.eol
 		from := b.text.Len()
 		fmt.Fprintf(&review, "\n%s  ·  %s  ·  段%02d  %s  L%d–%d\n", p.name, p.dialect, s.Number, s.ToolLabel(), s.First, s.Last)
-		fmt.Fprintf(&review, "段末单位 %s  工件坐标 %s  设定安全 Z%s\n", s.End.Units, s.End.Work, s.End.SafeZ)
-		for _, issue := range s.Issues {
-			fmt.Fprintf(&review, "！%s\n", issue)
-		}
 		var afterChange []string
 		if !adjacent(i - 1) {
-			// Across a gap the new work frame belongs to the new tool.
-			// Never overwrite a modal command on the original change.
-			if i > 0 && p.plainChange(s.firstChange) {
+			// If the change is joined to the next executable line by a
+			// comment, use the same pre-change head as a standalone export.
+			// Spindle and other resume words cannot be moved before M06.
+			if s.insertError != "" && len(s.resume) > 0 {
+				return "", "", fmt.Errorf("%s %s", p.name, s.insertError)
+			}
+			if i > 0 && s.insertError == "" && p.plainChange(s.firstChange) {
 				afterChange = append(afterChange, s.head...)
 			} else {
 				b.generated(s.head)
 			}
 			afterChange = append(afterChange, s.resume...)
-		} else {
-			review.WriteString("连续原段，保留原始衔接\n")
 		}
-		lead := true
+		leadEnd := -1
 		tailFrom := -1
 		for j := s.First - 1; j < s.Last; j++ {
 			l := p.lines[j]
@@ -254,20 +302,35 @@ func compose(parts []part, o Options, program int) (string, string) {
 				tailFrom = b.text.Len()
 			}
 			b.source(l, j == 0)
-			if j >= s.firstChange.end && !l.openComment && len(afterChange) > 0 {
+			if j == s.insertAfter && len(afterChange) > 0 {
 				b.generated(afterChange)
 				afterChange = nil
 			}
 			a := p.steps[j+1].before
-			if lead && j >= s.firstChange.end && (cuttingBlock(l, a) || j == s.Last-1) {
-				review.WriteString("段首（含原有起刀行）\n")
-				review.WriteString(b.text.String()[from:])
-				lead = false
+			if leadEnd < 0 && j >= s.firstChange.end && (cuttingBlock(l, a) || j == s.Last-1) {
+				leadEnd = b.text.Len()
 			}
 		}
+		// Neither a generated safety tail nor M01 changes units or work.
+		if err := v.verifyWork(b.text.String()[from:], &emitted); err != nil {
+			return "", "", err
+		}
+		fmt.Fprintf(&review, "段末单位 %s  工件坐标 %s  设定安全 Z%s\n", emitted.Units, emitted.Work, s.End.SafeZ)
+		for _, issue := range s.Issues {
+			fmt.Fprintf(&review, "！%s\n", issue)
+		}
+		if adjacent(i - 1) {
+			review.WriteString("连续原段，保留原始衔接\n")
+		}
+		review.WriteString("段首（含原有起刀行）\n")
+		review.WriteString(b.text.String()[from:leadEnd])
 		appendTail := !adjacent(i+1) && tailFrom < 0
-		if s.tailNotice != "" && (s.repeated || appendTail) {
-			fmt.Fprintf(&review, "！原文已有回退，可能重复，全部保留，请核对 %s\n", s.tailNotice)
+		notice := s.repeated
+		if appendTail && s.lastRetract != 0 {
+			notice = s.lastRetract
+		}
+		if notice != 0 {
+			fmt.Fprintf(&review, "！原文已有回退，可能重复，全部保留，请核对原文 L%d\n%s\n", notice, p.lines[notice-1].Raw)
 		}
 		if !adjacent(i + 1) {
 			if tailFrom >= 0 {
@@ -289,5 +352,5 @@ func compose(parts []part, o Options, program int) (string, string) {
 	if !last.finalNL {
 		result = strings.TrimSuffix(result, b.eol)
 	}
-	return result, review.String()
+	return result, review.String(), nil
 }

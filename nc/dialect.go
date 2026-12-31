@@ -114,9 +114,8 @@ func (c Config) detect(lines []Line) Dialect {
 	var found Dialect
 	certain := false
 	for _, l := range lines {
-		if (l.Bad || l.Macro) && !l.conditional {
-			continue
-		}
+		// A parsed feature on a macro or optional block can contradict a
+		// choice, but cannot prove that choice by itself.
 		for _, w := range l.Words {
 			if w.Letter != 'G' && w.Letter != 'M' {
 				continue
@@ -127,7 +126,7 @@ func (c Config) detect(lines []Line) Dialect {
 						return Unknown
 					}
 					found = d
-					certain = certain || !l.conditional
+					certain = certain || (!l.conditional && !l.Macro && !l.Bad)
 				}
 			}
 		}

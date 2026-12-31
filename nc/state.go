@@ -34,8 +34,10 @@ func (s State) axes() [3]Axis  { return [3]Axis{s.X, s.Y, s.Z} }
 // A cut can only use the old position when both endpoints refer to the
 // same coordinates and the same effective tool length.
 func sameZFrame(a, b State) bool {
+	// H is already validated as unsigned decimal by the lexer. Keep the
+	// original text in State for snapshots and output.
 	return a.Work == b.Work && a.Units == b.Units && a.Length == b.Length &&
-		(!a.lengthOn() || a.H == b.H)
+		(!a.lengthOn() || strings.TrimLeft(a.H, "0") == strings.TrimLeft(b.H, "0"))
 }
 
 func number(s string) float64 { v, _ := strconv.ParseFloat(s, 64); return v }
@@ -43,6 +45,46 @@ func cycle(g float64) bool {
 	// Retain the lock for controller-specific variants until explicit G80.
 	n := math.Trunc(g)
 	return n == 73 || n == 74 || n == 76 || n >= 81 && n <= 89
+}
+
+// Center offsets are relative to the start and must define a nonzero
+// radius in the selected plane. R arcs also need a realizable chord.
+func arcBasis(l Line, start, end State) bool {
+	var u, v int
+	switch end.Plane {
+	case "G17":
+		u, v = 0, 1
+	case "G18":
+		u, v = 0, 2
+	case "G19":
+		u, v = 1, 2
+	default:
+		return false
+	}
+	a, b := start.axes(), end.axes()
+	if !a[u].Known || !a[v].Known || !b[u].Known || !b[v].Known || !sameZFrame(start, end) {
+		return false
+	}
+	du, dv := b[u].Value-a[u].Value, b[v].Value-a[v].Value
+	// Allow for floating point arithmetic only. Do not assume a
+	// particular controller's permissible radius error or R priority.
+	// Subtracting two large absolute coordinates can lose precision
+	// relative to a small arc. Include the spacing at that magnitude.
+	scale := max(math.Abs(a[u].Value), math.Abs(a[v].Value), math.Abs(b[u].Value), math.Abs(b[v].Value))
+	roundoff := 4 * (math.Nextafter(scale, math.Inf(1)) - scale)
+	if r, ok := l.get('R'); ok {
+		if r.Value == 0 || l.any("IJK") {
+			return false
+		}
+		chord := math.Hypot(du, dv)
+		diameter := 2 * math.Abs(r.Value)
+		return chord > 0 && chord <= diameter*(1+1e-12)+roundoff
+	}
+	i, _ := l.get("IJK"[u])
+	j, _ := l.get("IJK"[v])
+	from := math.Hypot(i.Value, j.Value)
+	to := math.Hypot(du-i.Value, dv-j.Value)
+	return from > 0 && to > 0 && math.Abs(from-to) <= from*1e-12+roundoff
 }
 
 func advance(s State, l Line, p profile) (State, []string, bool) {
@@ -217,6 +259,11 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 			fail("非 XY 平面固定循环，须复核加工轴")
 		}
 	}
+	if s.Cycle == "G83" && (seen["循环"] || seen["Q"]) {
+		if q, ok := l.get('Q'); !ok || q.Value <= 0 {
+			fail("G83 深孔循环缺少有效的每次进刀量，Q 必须为正数")
+		}
+	}
 	if s.cycleOn() && seen["运动"] {
 		fail("循环内出现运动模式，须明确 G80")
 	}
@@ -255,8 +302,8 @@ func advance(s State, l Line, p profile) (State, []string, bool) {
 			fail("运动方式未知")
 		}
 		if s.Motion != "G0" || s.cycleOn() {
-			if arc && !l.any("IJKR") {
-				fail("圆弧缺少圆心或半径")
+			if arc && !arcBasis(l, old, s) {
+				fail("圆弧缺少有效的平面内圆心或半径，须核对平面、I/J/K 和 R")
 			}
 			if !s.cycleOn() && (!old.X.Known || !old.Y.Known || !old.Z.Known || !sameZFrame(old, s)) {
 				warnings = append(warnings, "切削起点不完整")
@@ -302,6 +349,7 @@ func estimate(ls []Line, steps []step) Estimate {
 	var e Estimate
 	timeOK, zOK, cut := true, true, false
 	var units, work string
+	var compensated State
 	for i, l := range ls {
 		b, a := steps[i].before, steps[i+1].before
 		if a.Uncertain || a.cycleOn() || steps[i].rigid {
@@ -313,6 +361,22 @@ func estimate(ls []Line, steps []step) Estimate {
 			if a.Plane != "G17" {
 				zOK = false
 			}
+		}
+		cutting := cuttingBlock(l, a)
+		if cutting {
+			// A new absolute endpoint cannot recover a lost start. This
+			// applies to XY-only cuts and center-only full circles too.
+			if !b.Z.Known || !a.Z.Known || !sameZFrame(b, a) {
+				zOK = false
+			}
+		}
+		// Rapid Z endpoints also contribute to MinZ. Don't compare
+		// heights measured under different active length offsets.
+		if a.lengthOn() && (l.any("Z") || cutting) {
+			if compensated.lengthOn() && !sameZFrame(compensated, a) {
+				zOK = false
+			}
+			compensated = a
 		}
 		if !l.any("XYZ") {
 			continue

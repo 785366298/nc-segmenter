@@ -15,6 +15,9 @@ type row struct {
 	file int
 	card nc.Card
 }
+
+func (r row) checkedByDefault() bool { return !r.card.Red() }
+
 type model struct {
 	config   nc.Config
 	files    []source

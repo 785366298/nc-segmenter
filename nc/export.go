@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "v1.0.5"
+const Version = "v1.0.6"
 
 type Selection struct {
 	Program *Program

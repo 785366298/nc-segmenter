@@ -221,7 +221,7 @@ func changes(ls []Line) []change {
 
 // Only already effective, non-moving modal words may bridge T and M06.
 // Check each block separately so a change and a later reset cannot cancel out.
-func (p *Program) changeLine(i int) bool {
+func (p *Program) changeLine(i int, onM06 bool) bool {
 	l := p.lines[i]
 	if insignificant(l) {
 		return true
@@ -234,7 +234,7 @@ func (p *Program) changeLine(i int) bool {
 		return false
 	}
 	for _, w := range l.Words {
-		if w.Letter == 'N' || w.Letter == 'T' {
+		if w.Letter == 'N' || w.Letter == 'T' || onM06 && w.Letter == 'M' && w.Value == 6 {
 			continue
 		}
 		switch w.code() {
@@ -255,8 +255,20 @@ func (p *Program) resolveStarts(cuts []change) {
 	ls := p.lines
 	for i := range cuts {
 		c := &cuts[i]
+		// Apply the same test to a repeated selection on the M06
+		// block, ignoring only M06 itself. Do not move the selection
+		// or detach its original words from the new tool.
+		line := c.at
+		if ls[line].toolWords == 0 && c.end > line {
+			// M06 followed by T on the next executable block.
+			line = nextBlock(ls, line+1)
+		}
+		repeated := ls[line].toolWords > 1 || line == c.at && c.start < c.at && ls[line].toolWords > 0
+		if c.tool > 0 && repeated && !p.changeLine(line, line == c.at) {
+			p.steps[line].issues = append(p.steps[line].issues, "重申同号 T 夹带状态字或其他指令，须复核预选刀及换刀顺序")
+		}
 		for j := c.start; j < c.at; j++ {
-			if !p.changeLine(j) {
+			if !p.changeLine(j, false) {
 				if c.ambiguity == "" {
 					c.ambiguity = fmt.Sprintf("L%d M06，L%d 的 T 字，换刀或预选刀不明确，须核对 L%d 的指令和状态", c.at+1, c.start+1, j+1)
 				}
@@ -412,6 +424,7 @@ func validHeight(s string) bool {
 	l := Parse([]byte("Z" + s))[0]
 	return !l.Bad && len(l.Words) == 1
 }
+
 func operation(lines []Line) string {
 	var first string
 	for _, l := range lines {
@@ -420,8 +433,12 @@ func operation(lines []Line) string {
 			if c == "" {
 				continue
 			}
-			if strings.HasPrefix(strings.ToUpper(c), "OP:") {
-				return strings.Trim(c[3:], " \t")
+			// The physical line break can also fall inside the OP: tag.
+			if upper(c[0]) == 'O' {
+				tag, name, ok := strings.Cut(c[1:], ":")
+				if ok && strings.EqualFold(strings.Trim(tag, " \t"), "P") {
+					return strings.Trim(name, " \t")
+				}
 			}
 			if first == "" {
 				first = c

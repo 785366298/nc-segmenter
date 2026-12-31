@@ -20,7 +20,7 @@ func (w Word) code() string { return string(w.Letter) + strconv.FormatFloat(w.Va
 type Line struct {
 	Raw, EOL        string
 	Words           []Word
-	Comments        []string
+	Comments        []string // complete display text on the closing line
 	Percent         bool
 	percentAt       int
 	openComment     bool
@@ -78,6 +78,7 @@ const bom = "\xef\xbb\xbf"
 func Parse(data []byte) []Line {
 	s := string(data)
 	var lines []Line
+	var comment strings.Builder
 	depth := 0
 	for len(s) > 0 {
 		raw, eol := s, ""
@@ -92,7 +93,7 @@ func Parse(data []byte) []Line {
 		if len(lines) == 0 && strings.HasPrefix(raw, bom) {
 			i = len(bom)
 		}
-		depth = lex(&l, i, depth)
+		depth = lex(&l, i, depth, &comment)
 		l.openComment = depth != 0
 		lines = append(lines, l)
 		s = s[len(raw)+len(eol):]
@@ -100,7 +101,20 @@ func Parse(data []byte) []Line {
 	return lines
 }
 
-func lex(l *Line, i, depth int) int {
+// Join nonempty pieces of a multiline comment for display only. Trim
+// indentation at the join and leave both Raw and EOL byte-exact.
+func appendCommentPart(comment *strings.Builder, part string) {
+	part = strings.Trim(part, " \t")
+	if part == "" {
+		return
+	}
+	if comment.Len() > 0 {
+		comment.WriteByte(' ')
+	}
+	comment.WriteString(part)
+}
+
+func lex(l *Line, i, depth int, comment *strings.Builder) int {
 	s := l.Raw
 	for i < len(s) {
 		b := upper(s[i])
@@ -125,6 +139,7 @@ func lex(l *Line, i, depth int) int {
 				i++
 			}
 			if depth != 0 {
+				appendCommentPart(comment, s[start:i])
 				// A framing percent sharing a physical line with executable
 				// words is never a removable outer delimiter.  Keep the
 				// unterminated comment state for the following line, but do
@@ -135,7 +150,13 @@ func lex(l *Line, i, depth int) int {
 				}
 				return depth
 			}
-			l.Comments = append(l.Comments, s[start:i-1])
+			text := s[start : i-1]
+			if l.continues && start == 0 {
+				appendCommentPart(comment, text)
+				text = comment.String()
+				comment.Reset()
+			}
+			l.Comments = append(l.Comments, text)
 			continue
 		case blank(b):
 			i++

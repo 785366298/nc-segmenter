@@ -21,6 +21,7 @@ type Program struct {
 type Card struct {
 	Number, Tool, Occurrence, First, Last int // one-based inclusive
 	Operation                             string
+	Encoding                              string // encoding of the complete source file
 	Estimate
 	Start, End State
 	Issues     []string
@@ -56,6 +57,10 @@ type segment struct {
 
 func (p *Program) Name() string     { return p.name }
 func (p *Program) Dialect() Dialect { return p.dialect }
+
+// Encoding reports the encoding selected from the complete source file.
+// An empty value means the source is ASCII.
+func (p *Program) Encoding() string { return p.encoding }
 func (p *Program) Cards() []Card {
 	out := make([]Card, len(p.segments))
 	for i, s := range p.segments {
@@ -376,7 +381,7 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		if j == 0 {
 			start = 0
 		}
-		item := segment{Card: Card{Number: len(p.segments) + 1, Tool: first.tool, Occurrence: counts[first.tool], First: start + 1, Start: p.steps[start].before}, firstChange: first}
+		item := segment{Card: Card{Number: len(p.segments) + 1, Tool: first.tool, Occurrence: counts[first.tool], First: start + 1, Start: p.steps[start].before, Encoding: p.encoding}, firstChange: first}
 		item.Issues = append(item.Issues, global...)
 		if first.ambiguity != "" {
 			item.Issues = append(item.Issues, first.ambiguity)

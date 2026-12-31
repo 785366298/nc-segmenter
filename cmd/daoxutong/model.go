@@ -71,7 +71,8 @@ func (m *model) selection(height string, checked func(int) bool) ([]nc.Selection
 
 func (m *model) showDetail(i int, convert convert936, edit readOnlyEdit) error {
 	r := &m.rows[i]
-	r.detailErr = showText(m.detail(i), convert, edit)
+	encoding := m.programs[r.file].Encoding()
+	r.detailErr = showTextEncoding(m.detail(i), convert, edit, encoding)
 	if r.detailErr != nil {
 		r.detailErr = fmt.Errorf("%s  段%02d（L%d–%d）\r\n%w。\r\n无法完整显示详情，已阻止该段进入确认。",
 			m.files[r.file].path, r.card.Number, r.card.First, r.card.Last, r.detailErr)

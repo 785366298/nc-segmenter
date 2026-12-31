@@ -146,13 +146,22 @@ func TestV109DisplaySpindle(t *testing.T) {
 }
 
 func TestV109ConversionFailures(t *testing.T) {
-	m, plan, _ := displaySample(t, gbkTest)
+	m, plan, dir := displaySample(t, gbkTest)
 	for _, fault := range []string{"query", "convert", "short", "short-both", "embedded-zero", "changed-speed", "invalid-UTF16"} {
 		t.Run(fault, func(t *testing.T) {
+			shortBoth := 0
+			var returns []int
 			convert := func(src []byte, dst []uint16) int {
 				n := sample936(src, dst)
 				if fault == "short-both" {
-					return n - 1
+					// Deliberately return the same short length for the
+					// nil query and the destination copy. This exercises
+					// complete936 after the two-call lengths compare equal.
+					if dst == nil {
+						shortBoth = n - 1
+					}
+					returns = append(returns, shortBoth)
+					return shortBoth
 				}
 				if dst == nil {
 					if fault == "query" {
@@ -182,7 +191,49 @@ func TestV109ConversionFailures(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "CP936") || ticket != (nc.Ticket{}) || edit.text != nil {
 				t.Fatal("incomplete conversion accepted", err)
 			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatal("conversion failure wrote files", files, err)
+			}
+			if fault == "short-both" && (len(returns) < 2 || returns[0] != 13 || returns[1] != 13) {
+				t.Fatal("original equal-short probe was not 13,13", returns)
+			}
 		})
+	}
+}
+
+func TestV110EqualShortConversionVariant(t *testing.T) {
+	m, plan, dir := displaySample(t, gbkTest+"AB")
+	short := 0
+	var calls []int
+	convert := func(src []byte, dst []uint16) int {
+		if dst == nil {
+			short = sample936(src, nil) - 2
+			calls = append(calls, short)
+			return short
+		}
+		full := sample936(src, nil)
+		fullText := make([]uint16, full)
+		sample936(src, fullText)
+		copy(dst, fullText)
+		calls = append(calls, short)
+		return short
+	}
+	var detail, review memoryEdit
+	if err := m.showDetail(0, convert, &detail); err == nil || !strings.Contains(err.Error(), "CP936") {
+		t.Fatal("equal short detail accepted", err)
+	}
+	ticket, err := showReview(plan, convert, &review)
+	if err == nil || !strings.Contains(err.Error(), "CP936") || ticket != (nc.Ticket{}) {
+		t.Fatal("equal short preview accepted", err)
+	}
+	if len(calls) < 4 || calls[0] != calls[1] || calls[2] != calls[3] || calls[0] <= 0 || calls[2] <= 0 {
+		t.Fatal("short lengths were not equal", calls)
+	}
+	if detail.text != nil || review.text != nil {
+		t.Fatal("partial text accepted")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("equal short conversion wrote files", files, err)
 	}
 }
 

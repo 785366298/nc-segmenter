@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "v1.0.9"
+const Version = "v1.0.10"
 
 type Selection struct {
 	Program *Program
@@ -25,6 +25,7 @@ type Output struct{ Name, Content string }
 type Preview struct {
 	dir     string
 	outputs []Output
+	enc     map[string]string
 	risky   bool
 	review  string
 	audit   string
@@ -34,6 +35,28 @@ type Ticket struct{ plan *Preview }
 
 func (p *Preview) Risky() bool       { return p.risky }
 func (p *Preview) Outputs() []Output { return append([]Output(nil), p.outputs...) }
+func (p *Preview) OutputEncoding(name string) string {
+	if p == nil {
+		return ""
+	}
+	return p.enc[name]
+}
+func (p *Preview) DisplayEncoding() string {
+	if p == nil || len(p.enc) == 0 {
+		return ""
+	}
+	encoding, first := "", true
+	for _, value := range p.enc {
+		if first {
+			encoding, first = value, false
+			continue
+		}
+		if value != encoding {
+			return ""
+		}
+	}
+	return encoding
+}
 
 // Review returns the capability required by Write. All data used to write
 // the files is fixed at preview time and cannot be edited through the ticket.
@@ -109,7 +132,7 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("输出目录无效")
 	}
-	plan := &Preview{dir: path}
+	plan := &Preview{dir: path, enc: make(map[string]string)}
 	var review strings.Builder
 	fmt.Fprintf(&review, "输出目录  %s\n请逐段核对安全高度、工件坐标、刀补与启动指令。写入前须确认。\n", path)
 	for _, v := range all[1:] {
@@ -169,6 +192,7 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 		}
 		fmt.Fprintf(&review, "\n──────── %s ────────\n%%\nO%04d\n%sM30\n%%\n", name, o.ProgramNumber+i, summary)
 		plan.outputs = append(plan.outputs, Output{name, data})
+		plan.enc[name] = v.p.encoding
 	}
 	plan.audit, err = unique("刀序通_确认", ".json")
 	if err != nil {

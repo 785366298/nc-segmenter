@@ -1,0 +1,218 @@
+package nc
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type Selection struct {
+	Program *Program
+	Numbers []int // one-based; input order never reorders tools
+}
+type Options struct {
+	Merge, OptionalStop, Renumber bool
+	ProgramNumber                 int
+}
+type Output struct{ Name, Content string }
+type Preview struct {
+	dir     string
+	outputs []Output
+	risky   bool
+	review  string
+	audit   string
+	used    bool
+}
+type Ticket struct{ plan *Preview }
+
+func (p *Preview) Risky() bool       { return p.risky }
+func (p *Preview) Outputs() []Output { return append([]Output(nil), p.outputs...) }
+
+// Review returns the capability required by Write. All data used to write
+// the files is fixed at preview time and cannot be edited through the ticket.
+func (p *Preview) Review() (string, Ticket) { return p.review, Ticket{p} }
+func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
+	if o.ProgramNumber < 1 || o.ProgramNumber > 9999 {
+		return nil, fmt.Errorf("O 号须为 1–9999")
+	}
+	var all []part
+	encoding := ""
+	selected := make(map[*Program]bool)
+	for _, sel := range inputs {
+		p := sel.Program
+		if p == nil || len(sel.Numbers) == 0 {
+			return nil, fmt.Errorf("每份输入须勾选至少一段")
+		}
+		if p.structural != "" {
+			return nil, fmt.Errorf("%s", p.structural)
+		}
+		if selected[p] {
+			return nil, fmt.Errorf("同一程序请一次选完，按原序导出")
+		}
+		selected[p] = true
+		if o.Merge {
+			if len(all) > 0 && all[0].p.dialect != p.dialect {
+				return nil, fmt.Errorf("不允许跨系统合并")
+			}
+			if encoding != "" && p.encoding != "" && encoding != p.encoding {
+				return nil, fmt.Errorf("文件编码不一致，不能无损合并")
+			}
+			if p.encoding != "" {
+				encoding = p.encoding
+			}
+		}
+		chosen := make(map[int]bool)
+		for _, n := range sel.Numbers {
+			if n < 1 || n > len(p.segments) || chosen[n] {
+				return nil, fmt.Errorf("段号重复或越界")
+			}
+			chosen[n] = true
+		}
+		for _, s := range p.segments {
+			if !chosen[s.Number] {
+				continue
+			}
+			if s.End.SafeZ == "" {
+				return nil, fmt.Errorf("请先填写安全 Z 并复核单位及其对应的坐标系")
+			}
+			if o.Renumber {
+				for _, l := range p.lines[s.First-1 : s.Last] {
+					if l.Macro || l.Sub || l.Bad {
+						return nil, fmt.Errorf("含宏、子程序或异常行，不允许重排行号")
+					}
+				}
+			}
+			all = append(all, part{p, s})
+		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("请先勾选段")
+	}
+	if !o.Merge && o.ProgramNumber+len(all)-1 > 9999 {
+		return nil, fmt.Errorf("连续程序号超出 9999")
+	}
+	path, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("输出目录无效")
+	}
+	plan := &Preview{dir: path}
+	var review strings.Builder
+	fmt.Fprintf(&review, "输出目录  %s\n请逐段核对安全高度、工件坐标、刀补与启动指令。写入前须确认。\n", path)
+	for _, v := range all[1:] {
+		if v.s.End.Units != all[0].s.End.Units {
+			plan.risky = true
+			review.WriteString("！所选段的单位不一致，请分别核对安全 Z。\n")
+			break
+		}
+	}
+	if o.Renumber {
+		review.WriteString("已明确启用 N 行号重排（修改原行号）\n")
+	}
+	used := map[string]bool{}
+	unique := func(base, ext string) (string, error) {
+		for i := 1; ; i++ {
+			name := base + ext
+			if i > 1 {
+				name = fmt.Sprintf("%s_%d%s", base, i, ext)
+			}
+			if used[strings.ToLower(name)] {
+				continue
+			}
+			_, err := os.Lstat(filepath.Join(path, name))
+			if os.IsNotExist(err) {
+				used[strings.ToLower(name)] = true
+				return name, nil
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	for i, v := range all {
+		if v.s.Red() {
+			plan.risky = true
+		}
+		if o.Merge && i > 0 {
+			continue
+		}
+		base := strings.TrimSuffix(v.p.name, filepath.Ext(v.p.name))
+		parts := []part{v}
+		suffix := fmt.Sprintf("_%02d_T%02d", v.s.Number, v.s.Tool)
+		if o.Merge {
+			parts = all
+			suffix = "_合并_01"
+		}
+		name, err := unique(base+suffix, ".nc")
+		if err != nil {
+			return nil, err
+		}
+		data, summary := compose(parts, o, o.ProgramNumber+i)
+		fmt.Fprintf(&review, "\n──────── %s ────────\n%%\nO%04d\n%sM30\n%%\n", name, o.ProgramNumber+i, summary)
+		plan.outputs = append(plan.outputs, Output{name, data})
+	}
+	plan.audit, err = unique("刀序通_确认", ".json")
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(&review, "\n确认记录  %s\n", plan.audit)
+	plan.review = review.String()
+	return plan, nil
+}
+
+// Write never opens an existing file for writing. If a name was taken after
+// preview, fail rather than silently changing the reviewed destination.
+func (t Ticket) Write(confirm, acceptRisk bool) ([]string, error) {
+	p := t.plan
+	if p == nil || p.used || !confirm || len(p.outputs) == 0 {
+		return nil, fmt.Errorf("须预览并确认，且不得重复提交")
+	}
+	if p.risky && !acceptRisk {
+		return nil, fmt.Errorf("标红段未单独确认，已阻止导出")
+	}
+	p.used = true
+	hashes := map[string]string{}
+	for _, out := range p.outputs {
+		hashes[out.Name] = fmt.Sprintf("%x", sha256.Sum256([]byte(out.Content)))
+	}
+	log, err := json.MarshalIndent(map[string]any{
+		"version": "v1.0", "approved_utc": time.Now().UTC(), "preview_confirmed": true, "risk_accepted": p.risky && acceptRisk,
+		"review": p.review, "sha256": hashes,
+	}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	files := append([]Output{{p.audit, string(log)}}, p.outputs...)
+	var paths []string
+	for _, out := range files {
+		target := filepath.Join(p.dir, out.Name)
+		f, e := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			return paths, fmt.Errorf("未覆盖文件，已写 %d 项：%w", len(paths), e)
+		}
+		_, e = f.WriteString(out.Content)
+		if e == nil {
+			e = f.Sync()
+		}
+		closeErr := f.Close()
+		if e == nil {
+			e = closeErr
+		}
+		if e != nil {
+			os.Remove(target)
+			return paths, fmt.Errorf("写入失败，已写 %d 项：%w", len(paths), e)
+		}
+		paths = append(paths, target)
+	}
+	return paths, nil
+}

@@ -1,0 +1,16 @@
+{
+  "fanuc": {
+    "features": ["G05.1", "M29"],
+    "rigid": ["M29"],
+    "head": ["{units} {plane} G90 {feedMode} {work} {return}", "G40 G49 G80", "{distance}", "{preselect}"],
+    "resume": ["{speed} {spindle}", "{length}", "{coolant}", "{feed}", "{motion}"],
+    "tail": ["G80 G40", "G90 G00 Z{safeZ}", "G49", "M09", "M05"]
+  },
+  "mitsubishi": {
+    "features": ["G61.1", "G84.2"],
+    "rigid": ["G84.2"],
+    "head": ["G90 {units} {plane} {work} {feedMode} {return}", "G80 G40 G49", "{distance}", "{preselect}"],
+    "resume": ["{speed} {spindle}", "{length}", "{coolant}", "{feed}", "{motion}"],
+    "tail": ["G40 G80", "G90 G00 Z{safeZ}", "G49", "M09", "M05"]
+  }
+}

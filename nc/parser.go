@@ -1,0 +1,206 @@
+// Package nc analyzes synthetic or local three-axis NC programs without
+// converting the source encoding. Byte offsets always refer to the raw line.
+package nc
+
+import (
+	"math"
+	"strconv"
+	"strings"
+)
+
+type Word struct {
+	Letter     byte
+	Value      float64
+	Text       string // original numeric spelling
+	Start, End int
+}
+
+func (w Word) code() string { return string(w.Letter) + strconv.FormatFloat(w.Value, 'f', -1, 64) }
+
+type Line struct {
+	Raw, EOL        string
+	Words           []Word
+	Comments        []string
+	Percent         bool
+	percentAt       int
+	openComment     bool
+	Macro, Sub, Bad bool
+}
+
+func (l Line) get(k byte) (Word, bool) {
+	for i := len(l.Words) - 1; i >= 0; i-- {
+		if l.Words[i].Letter == k {
+			return l.Words[i], true
+		}
+	}
+	return Word{}, false
+}
+func (l Line) has(k byte, v float64) bool {
+	for _, w := range l.Words {
+		if w.Letter == k && w.Value == v {
+			return true
+		}
+	}
+	return false
+}
+func (l Line) any(keys string) bool {
+	for _, w := range l.Words {
+		if strings.IndexByte(keys, w.Letter) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+func digit(b byte) bool { return b >= '0' && b <= '9' }
+func blank(b byte) bool { return b == ' ' || b == '\t' }
+func upper(b byte) byte {
+	if b >= 'a' && b <= 'z' {
+		return b - 32
+	}
+	return b
+}
+func skip(s string, i int) int {
+	for i < len(s) && blank(s[i]) {
+		i++
+	}
+	return i
+}
+
+const bom = "\xef\xbb\xbf"
+
+// Parse does not use Scanner: neither the token size nor UTF-8 validity is
+// assumed. A terminal newline belongs to the last physical line.
+func Parse(data []byte) []Line {
+	s := string(data)
+	var lines []Line
+	depth := 0
+	for len(s) > 0 {
+		raw, eol := s, ""
+		if p := strings.IndexByte(s, '\n'); p >= 0 {
+			raw, eol = s[:p], "\n"
+			if p > 0 && s[p-1] == '\r' {
+				raw, eol = raw[:p-1], "\r\n"
+			}
+		}
+		l := Line{Raw: raw, EOL: eol, Bad: strings.ContainsAny(raw, "\x00\r")}
+		i := 0
+		if len(lines) == 0 && strings.HasPrefix(raw, bom) {
+			i = len(bom)
+		}
+		depth = lex(&l, i, depth)
+		l.openComment = depth != 0
+		lines = append(lines, l)
+		s = s[len(raw)+len(eol):]
+	}
+	return lines
+}
+
+func lex(l *Line, i, depth int) int {
+	s := l.Raw
+	for i < len(s) {
+		b := upper(s[i])
+		switch {
+		case depth > 0 || b == '(':
+			// A comment continuing onto another block is suspect. Never
+			// interpret the text inside it as a tool or a framing word.
+			start := i
+			if depth == 0 {
+				i++
+				start++
+				depth++
+			} else {
+				l.Bad = true
+			}
+			for i < len(s) && depth > 0 {
+				switch s[i] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+				i++
+			}
+			if depth != 0 {
+				l.Bad = true
+				return depth
+			}
+			l.Comments = append(l.Comments, s[start:i-1])
+			continue
+		case blank(b):
+			i++
+			continue
+		case b == ';':
+			l.Comments = append(l.Comments, s[i+1:])
+			i = len(s)
+			continue
+		case b == '%':
+			if l.Percent {
+				l.Bad = true
+			}
+			l.Percent = true
+			l.percentAt = i
+			i++
+			continue
+		case b == '#' || b == '[' || b == ']' || b == '=':
+			l.Macro = true
+			i++
+			continue
+		case b < 'A' || b > 'Z':
+			l.Bad = true
+			i++
+			continue
+		}
+		start := i
+		i++
+		if i < len(s) && upper(s[i]) >= 'A' && upper(s[i]) <= 'Z' {
+			for i < len(s) && upper(s[i]) >= 'A' && upper(s[i]) <= 'Z' {
+				i++
+			}
+			switch strings.ToUpper(s[start:i]) {
+			case "IF", "THEN", "WHILE", "DO", "END", "GOTO", "ELSE", "ENDIF":
+				l.Macro = true
+			default:
+				l.Bad = true
+			}
+			continue
+		}
+		i = skip(s, i)
+		n := i
+		if i < len(s) && (s[i] == '-' || s[i] == '+') {
+			i++
+		}
+		for i < len(s) && digit(s[i]) {
+			i++
+		}
+		if i < len(s) && s[i] == '.' {
+			i++
+			for i < len(s) && digit(s[i]) {
+				i++
+			}
+		}
+		text := s[n:i]
+		v, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.IsInf(v, 0) || math.Abs(v) > 1e12 {
+			l.Bad = true
+			continue
+		}
+		if strings.IndexByte("NOMTHD", b) >= 0 && (v < 0 || v != math.Trunc(v) || v > 99999999) {
+			l.Bad = true
+			continue
+		}
+		if strings.IndexByte("NGMOTHDSFXYZIJKRPQL", b) < 0 {
+			l.Bad = true
+		}
+		if b == 'G' && v >= 65 && v < 68 {
+			l.Macro = true
+		}
+		if b == 'M' && (v == 97 || v == 98 || v == 99 || v == 198) {
+			l.Sub = true
+		}
+		l.Words = append(l.Words, Word{b, v, text, start, i})
+	}
+	if l.Percent && len(l.Words) > 0 {
+		l.Bad = true
+	}
+	return depth
+}

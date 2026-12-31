@@ -1,0 +1,84 @@
+package main
+
+import (
+	"fmt"
+	"nc-segmenter/nc"
+	"strings"
+)
+
+type source struct {
+	path    string
+	data    []byte
+	dialect nc.Dialect
+}
+type row struct {
+	file int
+	card nc.Card
+}
+type model struct {
+	config   nc.Config
+	files    []source
+	programs []*nc.Program
+	rows     []row
+	height   string
+}
+
+// Replace the selection only if every input has been analyzed successfully.
+func (m *model) reload(files []source, height string) error {
+	next := model{config: m.config, files: files, height: height}
+	for i, f := range files {
+		p, e := m.config.Analyze(f.path, f.data, f.dialect, height)
+		if e != nil {
+			return fmt.Errorf("%s\n%w", f.path, e)
+		}
+		next.programs = append(next.programs, p)
+		for _, c := range p.Cards() {
+			next.rows = append(next.rows, row{i, c})
+		}
+	}
+	*m = next
+	return nil
+}
+func (m *model) selection(height string, checked func(int) bool) ([]nc.Selection, error) {
+	if height == "" || height != m.height {
+		return nil, fmt.Errorf("填写并应用安全 Z 后再预览。请确认各文件使用相同的单位和安全回退值。")
+	}
+	var result []nc.Selection
+	file := -1
+	for i, row := range m.rows {
+		if !checked(i) {
+			continue
+		}
+		if row.file != file {
+			file = row.file
+			result = append(result, nc.Selection{Program: m.programs[file]})
+		}
+		sel := &result[len(result)-1]
+		sel.Numbers = append(sel.Numbers, row.card.Number)
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("请先勾选段")
+	}
+	return result, nil
+}
+func (m *model) detail(i int) string {
+	r := m.rows[i]
+	c := r.card
+	p := m.programs[r.file]
+	s := c.Start
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n%s    L%d – %d\n\n", m.files[r.file].path, p.Dialect(), c.First, c.Last)
+	if c.Red() {
+		b.WriteString("需逐项复核\n")
+		for _, v := range c.Issues {
+			b.WriteString("！" + v + "\n")
+		}
+	}
+	if c.First == 1 {
+		b.WriteString("\n从原程序头开始\n")
+	} else {
+		fmt.Fprintf(&b, "\n切点前状态\n%s %s %s %s %s %s\nT%d  %s H%s  %s D%s\nS%s %s F%s %s\n", s.Units, s.Work, s.Distance, s.Plane, s.FeedMode, s.Cycle, s.Tool, s.Length, s.H, s.Radius, s.D, s.Speed, s.Spindle, s.Feed, s.Coolant)
+	}
+	fmt.Fprintf(&b, "\n原始段落（只读）\n%s", p.Original(c.Number))
+	return b.String()
+}

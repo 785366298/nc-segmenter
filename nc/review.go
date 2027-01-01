@@ -107,17 +107,24 @@ func renderLine(l Line, encoding string, decode TextDecoder) (string, error) {
 	return text, nil
 }
 
-// DisplaySegment is shared by detail display and preflight. Use original
-// physical lines even when composition omits framing or renumbers a block.
+// DisplaySegment decodes the original physical lines of the program at call
+// entry. Replacing *p inside decode affects only subsequent calls. On error
+// it returns no partial detail. Reading details never authorizes an export.
 func (p *Program) DisplaySegment(number int, decode TextDecoder) (string, error) {
 	if decode == nil {
 		return "", fmt.Errorf("缺少显示检查")
 	}
-	if number < 1 || number > len(p.segments) {
+	if p == nil {
+		return "", fmt.Errorf("缺少程序")
+	}
+	// The private segment and line slices are read-only after analysis.
+	// Copy their headers and the source metadata before calling user code.
+	snapshot := *p
+	if number < 1 || number > len(snapshot.segments) {
 		return "", fmt.Errorf("段号越界")
 	}
 	var b strings.Builder
-	if err := p.renderSegment(number, decode, &b); err != nil {
+	if err := snapshot.renderSegment(number, decode, &b); err != nil {
 		return "", err
 	}
 	return b.String(), nil

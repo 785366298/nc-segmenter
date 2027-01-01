@@ -41,9 +41,11 @@ func (b *reviewBuilder) appendSummary(summary *reviewBuilder) {
 
 // TextDecoder returns UTF-8 without changing line endings. An empty source
 // encoding means ASCII. CP936 conversion is supplied by the platform.
+// The library checks GBK byte structure independently of conversion.
+// A decoder should still report unmappable characters and incomplete output.
 type TextDecoder func(raw, encoding string) (string, error)
 
-// Raw review can validate GBK byte structure without a code page table.
+// All review paths can validate GBK byte structure without a code page table.
 // The UI additionally requires the system converter to map every character.
 func checkRawLine(raw, encoding string) (string, error) {
 	if encoding == "GBK" {
@@ -91,25 +93,42 @@ func (l Line) protectAddresses() string {
 	return b.String()
 }
 
-func renderLine(l Line, encoding string, decode TextDecoder) (string, error) {
-	// Both review paths must reject NUL even if a supplied decoder accepts it.
-	if strings.IndexByte(l.Raw, 0) >= 0 {
+// Only raw Review passes a nil decoder. For display, preserve the converter's
+// own diagnostics, but never accept substitutions for malformed source bytes.
+func decodeChecked(raw, encoding string, decode TextDecoder) (string, error) {
+	if strings.IndexByte(raw, 0) >= 0 {
 		return "", fmt.Errorf("含 NUL 字节（0x00），无法完整显示")
 	}
-	text, err := decode(l.Raw, encoding)
+	original, structureErr := checkRawLine(raw, encoding)
+	if decode == nil {
+		return original, structureErr
+	}
+	text, err := decode(raw, encoding)
+	if err != nil {
+		return "", err
+	}
+	if structureErr != nil {
+		return "", structureErr
+	}
+	return text, nil
+}
+
+func renderLine(l Line, encoding string, decode TextDecoder) (string, error) {
+	text, err := decodeChecked(l.Raw, encoding, decode)
 	if err != nil || encoding != "GBK" {
 		return text, err
 	}
 	// Always check the unmodified input first, even on risky lines.
 	if visible := l.protectAddresses(); visible != l.Raw {
-		return decode(visible, encoding)
+		return decodeChecked(visible, encoding, decode)
 	}
 	return text, nil
 }
 
 // DisplaySegment decodes the original physical lines of the program at call
-// entry. Replacing *p inside decode affects only subsequent calls. On error
-// it returns no partial detail. Reading details never authorizes an export.
+// entry. Replacing *p inside decode affects only subsequent calls. NUL and
+// malformed GBK fail the same checks as Review, even with a tolerant decoder.
+// On error it returns no partial detail. Reading details never authorizes an export.
 func (p *Program) DisplaySegment(number int, decode TextDecoder) (string, error) {
 	if decode == nil {
 		return "", fmt.Errorf("缺少显示检查")
@@ -157,6 +176,7 @@ func (p *exportPlan) checkSources(decode TextDecoder) error {
 
 // ReviewForDisplay issues a ticket only after the selected originals,
 // complete proposed files, summary and final display have all succeeded.
+// The same NUL and GBK checks as Review apply regardless of decoder policy.
 // Starting a display attempt revokes prior tickets across all copies, even
 // if the attempt fails. Only another successful display can restore access.
 func (p *Preview) ReviewForDisplay(decode TextDecoder, show func(string) error) (Ticket, error) {
@@ -178,7 +198,7 @@ func (p *Preview) ReviewForDisplay(decode TextDecoder, show func(string) error) 
 		return Ticket{}, err
 	}
 	for _, out := range plan.outputs {
-		if _, err := decode(out.Content, plan.enc[out.Name]); err != nil {
+		if _, err := decodeChecked(out.Content, plan.enc[out.Name], decode); err != nil {
 			return Ticket{}, fmt.Errorf("%s  拟输出正文  %w", out.Name, err)
 		}
 	}

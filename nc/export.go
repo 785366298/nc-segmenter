@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const Version = "v1.0.17"
+const Version = "v1.0.18"
 
 type Selection struct {
 	Program *Program
@@ -90,6 +90,8 @@ func (p *Preview) DisplayEncoding() string {
 }
 
 // Review exposes raw bytes for library clients without a platform decoder.
+// NUL or malformed GBK in any selected source line prevents authorization,
+// as in ReviewForDisplay.
 // Once display verification starts, only ReviewForDisplay can authorize
 // this plan. In particular the raw API cannot bypass a failed display.
 func (p *Preview) Review() (string, Ticket) {
@@ -98,7 +100,7 @@ func (p *Preview) Review() (string, Ticket) {
 	}
 	plan := p.exportPlan
 	attempt := plan.active.Load()
-	if attempt == nil || attempt.display || plan.checkSources(checkRawLine) != nil {
+	if attempt == nil || attempt.display || plan.checkSources(nil) != nil {
 		return plan.review, Ticket{}
 	}
 	return plan.review, Ticket{preview: p, plan: plan, attempt: attempt}

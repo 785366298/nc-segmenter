@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const Version = "v1.0.12"
+const Version = "v1.0.13"
 
 type Selection struct {
 	Program *Program
@@ -74,13 +74,12 @@ func (p *Preview) Review() (string, Ticket) {
 	return p.review, Ticket{plan: p}
 }
 
-func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
-	if o.ProgramNumber < 1 || o.ProgramNumber > 9999 {
-		return nil, fmt.Errorf("O 号须为 1–9999")
-	}
-	var all []part
-	encoding := ""
+// Resolve the whole batch before any diagnostic can name a source.
+// A retained card number may coincide with another input's auto number.
+func numberSelections(inputs []Selection) ([]Selection, error) {
+	result := make([]Selection, len(inputs))
 	selected := make(map[*Program]bool)
+	positions := make(map[int]int)
 	for i, sel := range inputs {
 		p := sel.Program
 		if p == nil || len(sel.Numbers) == 0 {
@@ -95,8 +94,30 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 			// Number only this plan, after checking the original identity.
 			numbered := *p
 			numbered.fileNumber = i + 1
-			p = &numbered
+			sel.Program = &numbered
 		}
+		n := sel.Program.fileNumber
+		if first, ok := positions[n]; ok {
+			return nil, fmt.Errorf("第 %d 份和第 %d 份输入的文件序号冲突，均为文件 %02d。请为每份来源指定不同的序号", first, i+1, n)
+		}
+		positions[n] = i + 1
+		result[i] = sel
+	}
+	return result, nil
+}
+
+func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
+	if o.ProgramNumber < 1 || o.ProgramNumber > 9999 {
+		return nil, fmt.Errorf("O 号须为 1–9999")
+	}
+	numbered, err := numberSelections(inputs)
+	if err != nil {
+		return nil, err
+	}
+	var all []part
+	encoding := ""
+	for _, sel := range numbered {
+		p := sel.Program
 		if p.structural != "" {
 			return nil, fmt.Errorf("%s %s", p.sourceLabel(), p.structural)
 		}

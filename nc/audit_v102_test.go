@@ -43,7 +43,7 @@ func TestV102AuditReviewEncoding(t *testing.T) {
 		if err := json.Unmarshal(record, &log); err != nil {
 			t.Fatal(err)
 		}
-		if !utf8.Valid(record) || strings.ContainsRune(log.Review, utf8.RuneError) || !strings.Contains(log.Review, "("+tc.shown+" T9 M6)") || log.Version != "v1.0.12" {
+		if !utf8.Valid(record) || strings.ContainsRune(log.Review, utf8.RuneError) || !strings.Contains(log.Review, "("+tc.shown+" T9 M6)") || log.Version != "v1.0.13" {
 			t.Fatal("lossy audit record", string(record))
 		}
 		if utf8.ValidString(view) {

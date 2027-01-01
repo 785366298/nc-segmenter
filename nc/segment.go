@@ -320,7 +320,9 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 }
 
 // AnalyzeFile keeps the one-based file number shown on the cards, even
-// when earlier files have no selected segments. Zero defers to Prepare.
+// when earlier files have no selected segments. Zero uses the one-based
+// input position in Prepare, as in Analyze. Prepare rejects collisions
+// between any of these numbers, including retained card numbers.
 func (cfg Config) AnalyzeFile(fileNumber int, name string, data []byte, choice Dialect, safeZ string) (*Program, error) {
 	p := &Program{name: filepath.Base(name), fileNumber: fileNumber, lines: Parse(data), eol: "\n", bom: strings.HasPrefix(string(data), bom)}
 	if len(p.lines) == 0 {

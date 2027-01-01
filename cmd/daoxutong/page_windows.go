@@ -139,11 +139,7 @@ func (a *window) draw(d *drawItem) {
 	p.checkbox(l.check, checked)
 	p.text(l.segment, a.label, v.text, left, v.segment)
 	p.text(l.tool, a.label, ink, left, v.tool)
-	operation, err := displayWithEncoding(r.card.Operation, windows936, r.card.Encoding)
-	if err != nil {
-		operation = "工序名无法显示"
-	}
-	p.text(l.operation, a.normal, body, left, operation)
+	p.text(l.operation, a.normal, body, left, operationText(r.card, windows936))
 	if v.warning != "" {
 		p.panel(l.warning, 6, riskTint, riskTint)
 		p.text(l.warning, a.small, risk, center, v.warning)

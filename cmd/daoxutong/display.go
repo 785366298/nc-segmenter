@@ -12,32 +12,33 @@ import (
 // A nil destination queries the required number of UTF-16 code units.
 type convert936 func(src []byte, dst []uint16) int
 
-// UI labels and byte-preserved NC lines may use different encodings.
-// Reject embedded zeros before either decoding path or any Win32 string API.
-// A raw NC text is classified as a whole. This matters for a GBK file where
-// one line can accidentally also be valid UTF-8.
-func display(raw string, convert convert936) (string, error) {
-	if strings.IndexByte(raw, 0) >= 0 {
-		return "", fmt.Errorf("含 NUL 字节（0x00），无法完整显示")
+// The source encoding was chosen from the entire file. Never guess a
+// different encoding from the selected bytes, even for a valid UTF-8 run.
+func sourceDecoder(convert convert936) nc.TextDecoder {
+	return func(raw, encoding string) (string, error) {
+		return displayWithEncoding(raw, convert, encoding)
 	}
-	if utf8.ValidString(raw) {
-		return normalizeDisplayEOL(raw), nil
-	}
-	return convert936Text(raw, convert)
 }
 
 func displayWithEncoding(raw string, convert convert936, encoding string) (string, error) {
 	if strings.IndexByte(raw, 0) >= 0 {
-		return display(raw, convert)
+		return "", fmt.Errorf("含 NUL 字节（0x00），无法完整显示")
 	}
 	if encoding == "GBK" && hasHighByte(raw) {
 		return convert936Text(raw, convert)
 	}
-	return display(raw, convert)
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("UTF-8 文本无法完整显示")
+	}
+	return raw, nil
 }
 
-func normalizeDisplayEOL(raw string) string {
-	return strings.Join(strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n"), "\r\n")
+func operationText(c nc.Card, convert convert936) string {
+	text, err := displayWithEncoding(c.Operation, convert, c.OperationEncoding)
+	if err != nil {
+		return "工序名无法显示"
+	}
+	return text
 }
 
 func convert936Text(raw string, convert convert936) (string, error) {
@@ -62,58 +63,6 @@ func hasHighByte(s string) bool {
 	return false
 }
 
-func reviewSourceStart(line string) bool {
-	return strings.Contains(line, "原始段落（只读）") || strings.Contains(line, "段首（含原有起刀行）")
-}
-
-func reviewSourceEnd(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	return strings.HasPrefix(trimmed, "安全尾") || strings.HasPrefix(trimmed, "连续原段") ||
-		strings.HasPrefix(trimmed, "确认记录") || strings.HasPrefix(trimmed, "────────") ||
-		strings.HasPrefix(trimmed, "！") || strings.HasPrefix(trimmed, "段末")
-}
-
-// displayMixed preserves UTF-8 interface text while applying one decision to
-// each marked NC source block. The first invalid source line establishes GBK
-// for that complete block, so a later CP936 byte sequence that happens to be
-// valid UTF-8 is decoded with the same file-level choice.
-func displayMixed(raw string, convert convert936, encoding string) (string, error) {
-	if strings.IndexByte(raw, 0) >= 0 {
-		return "", fmt.Errorf("含 NUL 字节（0x00），无法完整显示")
-	}
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	inSource, blockGBK := false, encoding == "GBK"
-	for i, line := range lines {
-		if reviewSourceStart(line) {
-			inSource = true
-			blockGBK = encoding == "GBK"
-			continue
-		}
-		if inSource && reviewSourceEnd(line) {
-			inSource = false
-		}
-		if inSource && !utf8.ValidString(line) {
-			blockGBK = true
-		}
-		if !utf8.ValidString(line) {
-			converted, err := convert936Text(line, convert)
-			if err != nil {
-				return "", err
-			}
-			lines[i] = converted
-			continue
-		}
-		if inSource && blockGBK && hasHighByte(line) {
-			converted, err := convert936Text(line, convert)
-			if err != nil {
-				return "", err
-			}
-			lines[i] = converted
-		}
-	}
-	return strings.Join(lines, "\r\n"), nil
-}
-
 // CP936 maps each single byte or lead/trail pair to one BMP character.
 // Check coverage independently of the API's length query, including
 // literal ASCII instructions after a multibyte comment.
@@ -124,11 +73,11 @@ func complete936(src []byte, units []uint16) bool {
 		}
 		b := src[0]
 		src = src[1:]
-		if b < 0x80 && u != uint16(b) {
+		if b == 0xff || b < 0x80 && u != uint16(b) {
 			return false
 		}
 		if b >= 0x81 && b <= 0xfe {
-			if len(src) == 0 {
+			if len(src) == 0 || src[0] < 0x40 || src[0] == 0x7f || src[0] > 0xfe {
 				return false
 			}
 			src = src[1:]
@@ -145,22 +94,11 @@ type readOnlyEdit interface {
 
 // Check the control's actual contents. A failed update can leave a previous
 // review of exactly the same length in the EDIT.
-func showText(raw string, convert convert936, edit readOnlyEdit) error {
-	return showTextEncoding(raw, convert, edit, "")
-}
-
-func showTextEncoding(raw string, convert convert936, edit readOnlyEdit, encoding string) error {
-	var view string
-	var err error
-	marked := strings.Contains(raw, "原始段落（只读）") || strings.Contains(raw, "段首（含原有起刀行）")
-	if !marked {
-		view, err = displayWithEncoding(raw, convert, encoding)
-	} else {
-		view, err = displayMixed(raw, convert, encoding)
+func showText(view string, edit readOnlyEdit) error {
+	if strings.IndexByte(view, 0) >= 0 || !utf8.ValidString(view) {
+		return fmt.Errorf("显示文字含 NUL 或无效 UTF-8")
 	}
-	if err != nil {
-		return err
-	}
+	view = strings.ReplaceAll(strings.ReplaceAll(view, "\r\n", "\n"), "\n", "\r\n")
 	want := utf16.Encode([]rune(view + "\x00"))
 	n := len(want) - 1
 	if n == 0 || n >= 1<<31-1 || !edit.setText(want) || edit.length() != n {
@@ -174,18 +112,7 @@ func showTextEncoding(raw string, convert convert936, edit readOnlyEdit, encodin
 }
 
 func showReview(plan *nc.Preview, convert convert936, edit readOnlyEdit) (nc.Ticket, error) {
-	// The review only includes the setup and tail. Also check selected
-	// bodies, even for cards whose details were never opened.
-	for _, out := range plan.Outputs() {
-		if strings.IndexByte(out.Content, 0) >= 0 || !utf8.ValidString(out.Content) {
-			if _, err := displayWithEncoding(out.Content, convert, plan.OutputEncoding(out.Name)); err != nil {
-				return nc.Ticket{}, fmt.Errorf("%s  %w", out.Name, err)
-			}
-		}
-	}
-	summary, ticket := plan.Review()
-	if err := showTextEncoding(summary, convert, edit, plan.DisplayEncoding()); err != nil {
-		return nc.Ticket{}, err
-	}
-	return ticket, nil
+	return plan.ReviewForDisplay(sourceDecoder(convert), func(text string) error {
+		return showText(text, edit)
+	})
 }

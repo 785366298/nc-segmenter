@@ -1,0 +1,213 @@
+package nc
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// Only explicitly marked byte ranges come from NC. Everything between them
+// (including filenames, headings, warnings and M01 labels) is UTF-8.
+type sourceRange struct {
+	start, end     int
+	name, encoding string
+	number         int
+}
+
+type reviewBuilder struct {
+	strings.Builder
+	sources []sourceRange
+}
+
+func (b *reviewBuilder) source(v part, raw string) {
+	start := b.Len()
+	b.WriteString(raw)
+	b.sources = append(b.sources, sourceRange{start, b.Len(), v.p.name, v.p.encoding, v.s.Number})
+}
+
+func (b *reviewBuilder) appendSummary(summary *reviewBuilder) {
+	offset := b.Len()
+	b.WriteString(summary.String())
+	for _, r := range summary.sources {
+		r.start += offset
+		r.end += offset
+		b.sources = append(b.sources, r)
+	}
+}
+
+// TextDecoder returns UTF-8 without changing line endings. An empty source
+// encoding means ASCII. CP936 conversion is supplied by the platform.
+type TextDecoder func(raw, encoding string) (string, error)
+
+// Raw review can validate the byte structure without a code page table.
+// The UI additionally requires the system converter to map every character.
+func checkRawLine(raw, encoding string) (string, error) {
+	if strings.IndexByte(raw, 0) >= 0 {
+		return "", fmt.Errorf("含 NUL 字节（0x00），无法完整显示")
+	}
+	if encoding == "GBK" {
+		for i := 0; i < len(raw); i++ {
+			if raw[i] <= 0x80 {
+				continue
+			}
+			if raw[i] == 0xff || i+1 >= len(raw) || raw[i+1] < 0x40 || raw[i+1] == 0x7f || raw[i+1] > 0xfe {
+				return "", fmt.Errorf("GBK（CP936）字节序列不完整")
+			}
+			i++
+		}
+	}
+	return raw, nil
+}
+
+// An invalid byte outside comments can be the lead of a CP936 pair whose
+// second byte is also a parsed address. Escape just that lead for display.
+// Walk from the start so a legitimate double-byte character before a word
+// is never split. Word offsets exclude letters inside comments.
+func (l Line) protectAddresses() string {
+	if !l.Bad || len(l.Words) == 0 {
+		return l.Raw
+	}
+	var b strings.Builder
+	pos, start := 0, 0
+	for _, w := range l.Words {
+		for pos < w.Start {
+			c := l.Raw[pos]
+			pos++
+			if c >= 0x81 && c <= 0xfe {
+				if pos == w.Start {
+					b.WriteString(l.Raw[start : pos-1])
+					fmt.Fprintf(&b, "[0x%02X]", c)
+					start = pos
+				}
+				pos++
+			}
+		}
+	}
+	if start == 0 {
+		return l.Raw
+	}
+	b.WriteString(l.Raw[start:])
+	return b.String()
+}
+
+func renderLine(l Line, encoding string, decode TextDecoder) (string, error) {
+	text, err := decode(l.Raw, encoding)
+	if err != nil || encoding != "GBK" {
+		return text, err
+	}
+	// Always check the unmodified input first, even on risky lines.
+	if visible := l.protectAddresses(); visible != l.Raw {
+		return decode(visible, encoding)
+	}
+	return text, nil
+}
+
+// DisplaySegment is shared by detail display and preflight. Use original
+// physical lines even when composition omits framing or renumbers a block.
+func (p *Program) DisplaySegment(number int, decode TextDecoder) (string, error) {
+	if decode == nil {
+		return "", fmt.Errorf("缺少显示检查")
+	}
+	if number < 1 || number > len(p.segments) {
+		return "", fmt.Errorf("段号越界")
+	}
+	var b strings.Builder
+	if err := p.renderSegment(number, decode, &b); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func (p *Program) renderSegment(number int, decode TextDecoder, b *strings.Builder) error {
+	s := p.segments[number-1]
+	for i := s.First - 1; i < s.Last; i++ {
+		l := p.lines[i]
+		text, err := renderLine(l, p.encoding, decode)
+		if err != nil {
+			return fmt.Errorf("%s  段%02d  L%d  %w", p.name, number, i+1, err)
+		}
+		if b != nil {
+			b.WriteString(text)
+			b.WriteString(l.EOL)
+		}
+	}
+	return nil
+}
+
+func (p *Preview) checkSources(decode TextDecoder) error {
+	for _, v := range p.selected {
+		if err := v.p.renderSegment(v.s.Number, decode, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReviewForDisplay issues a ticket only after the selected originals,
+// complete proposed files, summary and final display have all succeeded.
+func (p *Preview) ReviewForDisplay(decode TextDecoder, show func(string) error) (Ticket, error) {
+	p.attempt++
+	attempt := p.attempt
+	if p.used || decode == nil || show == nil {
+		return Ticket{}, fmt.Errorf("预览已提交或缺少显示检查")
+	}
+	if err := p.checkSources(decode); err != nil {
+		return Ticket{}, err
+	}
+	for _, out := range p.outputs {
+		if _, err := decode(out.Content, p.OutputEncoding(out.Name)); err != nil {
+			return Ticket{}, fmt.Errorf("%s  拟输出正文  %w", out.Name, err)
+		}
+	}
+	text, err := p.renderReview(func(l Line, encoding string) (string, error) {
+		return renderLine(l, encoding, decode)
+	})
+	if err != nil {
+		return Ticket{}, err
+	}
+	if err := show(text); err != nil {
+		return Ticket{}, err
+	}
+	return Ticket{plan: p, displayed: text, attempt: attempt}, nil
+}
+
+func (p *Preview) renderReview(render func(Line, string) (string, error)) (string, error) {
+	var b strings.Builder
+	pos := 0
+	for _, r := range p.sources {
+		b.WriteString(p.review[pos:r.start])
+		raw := p.review[r.start:r.end]
+		for _, l := range Parse([]byte(raw)) {
+			text, err := render(l, r.encoding)
+			if err != nil {
+				return "", fmt.Errorf("%s  段%02d  预览摘要  %w", r.name, r.number, err)
+			}
+			b.WriteString(text)
+			b.WriteString(l.EOL)
+		}
+		pos = r.end
+	}
+	b.WriteString(p.review[pos:])
+	return b.String(), nil
+}
+
+// A raw Review caller may have no CP936 decoder. Escape every high byte
+// from GBK ranges, including runs that are coincidentally valid UTF-8.
+func escapeSource(l Line, encoding string) (string, error) {
+	raw := l.Raw
+	if encoding != "GBK" || strings.IndexFunc(raw, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+		return raw, nil
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case c >= 128:
+			fmt.Fprintf(&b, "\\x%02X", c)
+		case c == '\\':
+			b.WriteString("\\\\")
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), nil
+}

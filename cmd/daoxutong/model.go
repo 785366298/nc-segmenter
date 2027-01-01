@@ -71,8 +71,11 @@ func (m *model) selection(height string, checked func(int) bool) ([]nc.Selection
 
 func (m *model) showDetail(i int, convert convert936, edit readOnlyEdit) error {
 	r := &m.rows[i]
-	encoding := m.programs[r.file].Encoding()
-	r.detailErr = showTextEncoding(m.detail(i), convert, edit, encoding)
+	body, err := m.programs[r.file].DisplaySegment(r.card.Number, sourceDecoder(convert))
+	if err == nil {
+		err = showText(m.detailHeader(i)+body, edit)
+	}
+	r.detailErr = err
 	if r.detailErr != nil {
 		r.detailErr = fmt.Errorf("%s  段%02d（L%d–%d）\r\n%w。\r\n无法完整显示详情，已阻止该段进入确认。",
 			m.files[r.file].path, r.card.Number, r.card.First, r.card.Last, r.detailErr)
@@ -81,6 +84,11 @@ func (m *model) showDetail(i int, convert convert936, edit readOnlyEdit) error {
 }
 
 func (m *model) detail(i int) string {
+	r := m.rows[i]
+	return m.detailHeader(i) + m.programs[r.file].Original(r.card.Number)
+}
+
+func (m *model) detailHeader(i int) string {
 	r := m.rows[i]
 	c := r.card
 	p := m.programs[r.file]
@@ -103,6 +111,6 @@ func (m *model) detail(i int) string {
 		fmt.Fprintf(&b, "\n切点前状态\n%s %s %s %s %s %s\n固定循环返回方式 %s\n", s.Units, s.Work, s.Distance, s.Plane, s.FeedMode, s.Cycle, mode)
 		fmt.Fprintf(&b, "T%d  %s H%s  %s D%s\nS%s %s F%s %s\n", s.Tool, s.Length, s.H, s.Radius, s.D, s.Speed, s.Spindle, s.Feed, s.Coolant)
 	}
-	fmt.Fprintf(&b, "\n原始段落（只读）\n%s", p.Original(c.Number))
+	b.WriteString("\n原始段落（只读）\n")
 	return b.String()
 }

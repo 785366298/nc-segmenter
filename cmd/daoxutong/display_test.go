@@ -145,11 +145,26 @@ func TestV109DisplaySpindle(t *testing.T) {
 	}
 }
 
+// Target the speed digit by instruction, even when the buffer also
+// contains generated framing, additional comments and the safety tail.
+func corruptSpeed(t *testing.T, dst []uint16) {
+	t.Helper()
+	before := string(utf16.Decode(dst))
+	if strings.Count(before, "S1200 M03") != 1 {
+		t.Fatal("missing or ambiguous speed target", before)
+	}
+	offset := strings.Index(before, "S1200 M03")
+	dst[len(utf16.Encode([]rune(before[:offset])))+1] = '9'
+	if after := string(utf16.Decode(dst)); after != strings.Replace(before, "S1200 M03", "S9200 M03", 1) {
+		t.Fatal("wrong mutation", after)
+	}
+}
+
 func TestV109ConversionFailures(t *testing.T) {
 	m, plan, dir := displaySample(t, gbkTest)
 	for _, fault := range []string{"query", "convert", "short", "short-both", "embedded-zero", "changed-speed", "invalid-UTF16"} {
 		t.Run(fault, func(t *testing.T) {
-			shortBoth := 0
+			shortBoth, changed := 0, 0
 			var returns []int
 			convert := func(src []byte, dst []uint16) int {
 				n := sample936(src, dst)
@@ -177,7 +192,8 @@ func TestV109ConversionFailures(t *testing.T) {
 				case "embedded-zero":
 					dst[2] = 0
 				case "changed-speed":
-					dst[n-8] = '9'
+					corruptSpeed(t, dst)
+					changed++
 				case "invalid-UTF16":
 					dst[1] = 0xd800
 				}
@@ -193,6 +209,9 @@ func TestV109ConversionFailures(t *testing.T) {
 			}
 			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 				t.Fatal("conversion failure wrote files", files, err)
+			}
+			if fault == "changed-speed" && changed != 2 {
+				t.Fatal("expected both detail and selected original to change", changed)
 			}
 			if fault == "short-both" && (len(returns) < 2 || returns[0] != 13 || returns[1] != 13) {
 				t.Fatal("original equal-short probe was not 13,13", returns)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"nc-segmenter/nc"
 	"runtime"
 	"strings"
 	"testing"
@@ -33,6 +34,35 @@ func TestV109WindowsReview(t *testing.T) {
 			}
 		} else if detailErr == nil || reviewErr == nil {
 			t.Fatal("NUL accepted", detailErr, reviewErr)
+		}
+	}
+}
+
+// Run the same paths with the native code page instead of the fixture
+// vocabulary. This test can only be executed on Windows.
+func TestV111WindowsSourceEncoding(t *testing.T) {
+	for _, d := range []nc.Dialect{nc.Fanuc, nc.Mitsubishi} {
+		base := strings.Replace(fiveSource(t, d), "S1200 M03", "("+gbkTest+") S1200 M03", 1)
+		base = strings.Replace(base, "G49 M09\nG00 Z25", "G49 M09\nG00 X12.5 Z25", 1)
+		for _, stop := range []bool{false, true} {
+			m := loadSources(t, source{"连续.nc", []byte(base), d})
+			plan, _ := prepareRows(t, &m, true, stop, 0, 1)
+			var edit memoryEdit
+			if _, err := showReview(plan, windows936, &edit); err != nil || !strings.Contains(edit.value(), "段02") || !strings.Contains(edit.value(), "(测试) S1200 M03") {
+				t.Fatal(err, edit.text)
+			}
+		}
+		src := strings.Replace(base, "G41 D02 X8", "(中) G41 D02 X8", 1)
+		m := loadSources(t, source{"mixed.nc", []byte(src), d})
+		plan, dir := prepareRows(t, &m, false, false, 1)
+		var edit memoryEdit
+		ticket, err := showReview(plan, windows936, &edit)
+		requireBlockedDisplay(t, ticket, err, &edit, dir, "CP936", "段02", "L24")
+		src = strings.Replace(base, "S1200 M03", "\x81S1200 M03", 1)
+		m = loadSources(t, source{"address.nc", []byte(src), d})
+		plan, _ = prepareRows(t, &m, false, false, 0)
+		if _, err := showReview(plan, windows936, &edit); err != nil || !strings.Contains(edit.value(), "(测试) [0x81]S1200 M03") {
+			t.Fatal(err, edit.text)
 		}
 	}
 }

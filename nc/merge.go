@@ -279,7 +279,7 @@ func (v part) verifyModes(body string, emitted *State) error {
 	return check(s.Last)
 }
 
-func compose(parts []part, o Options, program int) (string, string, error) {
+func compose(parts []part, o Options, program int) (string, *reviewBuilder, error) {
 	first, last := parts[0].p, parts[len(parts)-1].p
 	b := composer{eol: first.eol}
 	if o.Renumber {
@@ -289,7 +289,7 @@ func compose(parts []part, o Options, program int) (string, string, error) {
 		b.text.WriteString(bom)
 	}
 	b.generated([]string{"%", fmt.Sprintf("O%04d", program)})
-	var review strings.Builder
+	var review reviewBuilder
 	var emitted State
 	for i, v := range parts {
 		p, s := v.p, v.s
@@ -305,7 +305,7 @@ func compose(parts []part, o Options, program int) (string, string, error) {
 			// comment, use the same pre-change head as a standalone export.
 			// Spindle and other resume words cannot be moved before M06.
 			if s.insertError != "" && len(s.resume) > 0 {
-				return "", "", fmt.Errorf("%s %s", p.name, s.insertError)
+				return "", nil, fmt.Errorf("%s %s", p.name, s.insertError)
 			}
 			if i > 0 && s.insertError == "" && p.plainChange(s.firstChange) {
 				afterChange = append(afterChange, s.head...)
@@ -338,7 +338,7 @@ func compose(parts []part, o Options, program int) (string, string, error) {
 		}
 		// Generated tails and M01 preserve units, work offset and G98/G99.
 		if err := v.verifyModes(b.text.String()[from:], &emitted); err != nil {
-			return "", "", err
+			return "", nil, err
 		}
 		fmt.Fprintf(&review, "段末单位 %s  工件坐标 %s  设定安全 Z%s\n", emitted.Units, emitted.Work, s.End.SafeZ)
 		for _, issue := range s.Issues {
@@ -348,19 +348,20 @@ func compose(parts []part, o Options, program int) (string, string, error) {
 			review.WriteString("连续原段，保留原始衔接\n")
 		}
 		review.WriteString("段首（含原有起刀行）\n")
-		review.WriteString(b.text.String()[from:leadEnd])
+		review.source(v, b.text.String()[from:leadEnd])
 		appendTail := !adjacent(i+1) && tailFrom < 0
 		notice := s.repeated
 		if appendTail && s.lastRetract != 0 {
 			notice = s.lastRetract
 		}
 		if notice != 0 {
-			fmt.Fprintf(&review, "！原文已有回退，可能重复，全部保留，请核对原文 L%d\n%s\n", notice, p.lines[notice-1].Raw)
+			fmt.Fprintf(&review, "！原文已有回退，可能重复，全部保留，请核对原文 L%d\n", notice)
+			review.source(v, p.lines[notice-1].Raw+"\n")
 		}
 		if !adjacent(i + 1) {
 			if tailFrom >= 0 {
 				review.WriteString("安全尾（沿用原文，未重复追加）\n")
-				review.WriteString(b.text.String()[tailFrom:])
+				review.source(v, b.text.String()[tailFrom:])
 			} else {
 				tail := p.tail(s)
 				b.generated(tail)
@@ -377,5 +378,5 @@ func compose(parts []part, o Options, program int) (string, string, error) {
 	if !last.finalNL {
 		result = strings.TrimSuffix(result, b.eol)
 	}
-	return result, review.String(), nil
+	return result, &review, nil
 }

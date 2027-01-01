@@ -8,10 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
-const Version = "v1.0.10"
+const Version = "v1.0.11"
 
 type Selection struct {
 	Program *Program
@@ -23,15 +22,22 @@ type Options struct {
 }
 type Output struct{ Name, Content string }
 type Preview struct {
-	dir     string
-	outputs []Output
-	enc     map[string]string
-	risky   bool
-	review  string
-	audit   string
-	used    bool
+	dir      string
+	outputs  []Output
+	enc      map[string]string
+	risky    bool
+	review   string
+	sources  []sourceRange
+	selected []part
+	audit    string
+	used     bool
+	attempt  uint64
 }
-type Ticket struct{ plan *Preview }
+type Ticket struct {
+	plan      *Preview
+	displayed string // UTF-8 text bound to this successful review
+	attempt   uint64
+}
 
 func (p *Preview) Risky() bool       { return p.risky }
 func (p *Preview) Outputs() []Output { return append([]Output(nil), p.outputs...) }
@@ -58,9 +64,16 @@ func (p *Preview) DisplayEncoding() string {
 	return encoding
 }
 
-// Review returns the capability required by Write. All data used to write
-// the files is fixed at preview time and cannot be edited through the ticket.
-func (p *Preview) Review() (string, Ticket) { return p.review, Ticket{p} }
+// Review exposes raw bytes for library clients without a platform decoder.
+// Once display verification starts, only ReviewForDisplay can authorize
+// this plan. In particular the raw API cannot bypass a failed display.
+func (p *Preview) Review() (string, Ticket) {
+	if p.attempt != 0 || p.used || p.checkSources(checkRawLine) != nil {
+		return p.review, Ticket{}
+	}
+	return p.review, Ticket{plan: p}
+}
+
 func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	if o.ProgramNumber < 1 || o.ProgramNumber > 9999 {
 		return nil, fmt.Errorf("O 号须为 1–9999")
@@ -132,8 +145,8 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("输出目录无效")
 	}
-	plan := &Preview{dir: path, enc: make(map[string]string)}
-	var review strings.Builder
+	plan := &Preview{dir: path, enc: make(map[string]string), selected: all}
+	var review reviewBuilder
 	fmt.Fprintf(&review, "输出目录  %s\n请逐段核对安全高度、工件坐标、刀补与启动指令。写入前须确认。\n", path)
 	for _, v := range all[1:] {
 		if v.s.End.Units != all[0].s.End.Units {
@@ -190,48 +203,29 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(&review, "\n──────── %s ────────\n%%\nO%04d\n%sM30\n%%\n", name, o.ProgramNumber+i, summary)
+		fmt.Fprintf(&review, "\n──────── %s ────────\n%%\nO%04d\n", name, o.ProgramNumber+i)
+		review.appendSummary(summary)
+		review.WriteString("M30\n%\n")
 		plan.outputs = append(plan.outputs, Output{name, data})
 		plan.enc[name] = v.p.encoding
+		if o.Merge {
+			plan.enc[name] = encoding
+		}
 	}
 	plan.audit, err = unique("刀序通_确认", ".json")
 	if err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(&review, "\n确认记录  %s\n", plan.audit)
-	plan.review = review.String()
+	plan.review, plan.sources = review.String(), review.sources
 	return plan, nil
-}
-
-// Review mixes UTF-8 interface text with byte-preserved NC lines. Keep
-// non-UTF-8 lines readable as byte escapes and preserve the exact stream
-// separately, since encoding/json replaces malformed UTF-8 in strings.
-func escapedReview(review string) string {
-	var b strings.Builder
-	for line := range strings.SplitAfterSeq(review, "\n") {
-		if utf8.ValidString(line) {
-			b.WriteString(line)
-			continue
-		}
-		for i := 0; i < len(line); i++ {
-			switch c := line[i]; {
-			case c >= 128:
-				fmt.Fprintf(&b, "\\x%02X", c)
-			case c == '\\':
-				b.WriteString(`\\`)
-			default:
-				b.WriteByte(c)
-			}
-		}
-	}
-	return b.String()
 }
 
 // Write never opens an existing file for writing. If a name was taken after
 // preview, fail rather than silently changing the reviewed destination.
 func (t Ticket) Write(confirm, acceptRisk bool) ([]string, error) {
 	p := t.plan
-	if p == nil || p.used || !confirm || len(p.outputs) == 0 {
+	if p == nil || p.used || t.attempt != p.attempt || !confirm || len(p.outputs) == 0 {
 		return nil, fmt.Errorf("须预览并确认，且不得重复提交")
 	}
 	if p.risky && !acceptRisk {
@@ -246,9 +240,20 @@ func (t Ticket) Write(confirm, acceptRisk bool) ([]string, error) {
 		"version": Version, "approved_utc": time.Now().UTC(), "preview_confirmed": true, "risk_accepted": p.risky && acceptRisk,
 		"review": p.review, "review_encoding": "UTF-8", "sha256": hashes,
 	}
-	if !utf8.ValidString(p.review) {
-		record["review"] = escapedReview(p.review)
-		record["review_encoding"] = `UTF-8，非 UTF-8 行按 GBK/CP936 候选以 \xHH 表示高位字节，反斜杠双写。review_base64 保存完整预览原始字节`
+	text := t.displayed
+	if text == "" {
+		var err error
+		text, err = p.renderReview(escapeSource)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if text != p.review {
+		record["review"] = text
+		record["review_encoding"] = "UTF-8，按界面显示（GBK 来源按 CP936 转换）。review_base64 保存完整预览原始字节"
+		if t.displayed == "" {
+			record["review_encoding"] = "UTF-8，GBK/CP936 来源含高位字节的行以 \\xHH 表示高位字节，反斜杠双写。review_base64 保存完整预览原始字节"
+		}
 		record["review_base64"] = []byte(p.review)
 	}
 	log, err := json.MarshalIndent(record, "", "  ")

@@ -42,6 +42,9 @@ func (p *Program) validate(s *segment) {
 		for _, m := range p.steps[i].issues {
 			at(i+1, m)
 		}
+		if p.encoding == "GBK" && l.protectAddresses() != l.Raw {
+			at(i+1, "指令地址前有异常字节，以 [0xHH] 显示，请核对原行和地址")
+		}
 		if p.steps[i].rigid {
 			at(i+1, "刚性攻丝须复核同步和机床参数")
 		}

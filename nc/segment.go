@@ -21,6 +21,7 @@ type Program struct {
 type Card struct {
 	Number, Tool, Occurrence, First, Last int // one-based inclusive
 	Operation                             string
+	OperationEncoding                     string // generated placeholders are UTF-8
 	Encoding                              string // encoding of the complete source file
 	Estimate
 	Start, End State
@@ -417,6 +418,10 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 		item.End = p.steps[end].before
 		item.Estimate = estimate(p.lines[start:end], p.steps[start:end+1])
 		item.Operation = operation(p.lines[start:end])
+		item.OperationEncoding = p.encoding
+		if item.Operation == "" {
+			item.Operation, item.OperationEncoding = "未命名", "UTF-8"
+		}
 		p.validate(&item)
 		p.setup(&item)
 		p.checkTail(&item)
@@ -457,9 +462,6 @@ func operation(lines []Line) string {
 				first = c
 			}
 		}
-	}
-	if first == "" {
-		return "未命名"
 	}
 	return first
 }

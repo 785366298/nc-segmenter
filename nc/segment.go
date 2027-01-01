@@ -9,6 +9,7 @@ import (
 
 type Program struct {
 	name          string
+	fileNumber    int // one-based position in the original batch, before filtering
 	dialect       Dialect
 	profile       profile
 	lines         []Line
@@ -58,6 +59,13 @@ type segment struct {
 
 func (p *Program) Name() string     { return p.name }
 func (p *Program) Dialect() Dialect { return p.dialect }
+
+func (p *Program) sourceLabel() string {
+	if p.fileNumber == 0 {
+		return p.name
+	}
+	return fmt.Sprintf("文件 %02d  %s", p.fileNumber, p.name)
+}
 
 // Encoding reports the encoding selected from the complete source file.
 // An empty value means the source is ASCII.
@@ -308,7 +316,13 @@ func (p *Program) resolveStarts(cuts []change) {
 }
 
 func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string) (*Program, error) {
-	p := &Program{name: filepath.Base(name), lines: Parse(data), eol: "\n", bom: strings.HasPrefix(string(data), bom)}
+	return cfg.AnalyzeFile(0, name, data, choice, safeZ)
+}
+
+// AnalyzeFile keeps the one-based file number shown on the cards, even
+// when earlier files have no selected segments. Zero defers to Prepare.
+func (cfg Config) AnalyzeFile(fileNumber int, name string, data []byte, choice Dialect, safeZ string) (*Program, error) {
+	p := &Program{name: filepath.Base(name), fileNumber: fileNumber, lines: Parse(data), eol: "\n", bom: strings.HasPrefix(string(data), bom)}
 	if len(p.lines) == 0 {
 		return nil, fmt.Errorf("空程序")
 	}

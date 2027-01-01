@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const Version = "v1.0.11"
+const Version = "v1.0.12"
 
 type Selection struct {
 	Program *Program
@@ -81,18 +81,25 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	var all []part
 	encoding := ""
 	selected := make(map[*Program]bool)
-	for _, sel := range inputs {
+	for i, sel := range inputs {
 		p := sel.Program
 		if p == nil || len(sel.Numbers) == 0 {
 			return nil, fmt.Errorf("每份输入须勾选至少一段")
-		}
-		if p.structural != "" {
-			return nil, fmt.Errorf("%s %s", p.name, p.structural)
 		}
 		if selected[p] {
 			return nil, fmt.Errorf("同一程序请一次选完，按原序导出")
 		}
 		selected[p] = true
+		if p.fileNumber == 0 {
+			// Library callers may reuse an analysis in different batches.
+			// Number only this plan, after checking the original identity.
+			numbered := *p
+			numbered.fileNumber = i + 1
+			p = &numbered
+		}
+		if p.structural != "" {
+			return nil, fmt.Errorf("%s %s", p.sourceLabel(), p.structural)
+		}
 		if o.Merge {
 			if len(all) > 0 && all[0].p.dialect != p.dialect {
 				return nil, fmt.Errorf("不允许跨系统合并")
@@ -121,7 +128,7 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 			if o.Renumber {
 				for i, l := range p.lines[s.First-1 : s.Last] {
 					if l.Macro || l.Sub || l.Bad {
-						return nil, fmt.Errorf("%s L%d 含宏、子程序或异常行，不允许重排行号", p.name, s.First+i)
+						return nil, fmt.Errorf("%s L%d 含宏、子程序或异常行，不允许重排行号", p.sourceLabel(), s.First+i)
 					}
 				}
 			}

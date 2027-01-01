@@ -75,7 +75,7 @@ func (b *composer) source(l Line, first bool) {
 		if numberLine && b.nextN > 0 {
 			if !numbered {
 				at := 0
-				if l.continues {
+				if l.commentDepth > 0 {
 					// A prefix before ')' would make the new label a comment.
 					at = l.Words[0].Start
 				}
@@ -237,14 +237,14 @@ func (v part) verifyModes(body string, emitted *State) error {
 	check := func(n int) error {
 		want := p.steps[n].before
 		if want.Work != "" && emitted.Work != want.Work || want.Units != "" && emitted.Units != want.Units {
-			return fmt.Errorf("%s L%d 输出工件坐标或单位与源段不一致，禁止导出", p.name, n)
+			return fmt.Errorf("%s L%d 输出工件坐标或单位与源段不一致，禁止导出", p.sourceLabel(), n)
 		}
 		if want.Return != "" && emitted.Return != want.Return {
 			got := emitted.Return
 			if got == "" {
 				got = "未知"
 			}
-			return fmt.Errorf("%s L%d 固定循环返回方式与源段不一致（源段 %s，拟输出 %s），禁止导出", p.name, n, want.Return, got)
+			return fmt.Errorf("%s L%d 固定循环返回方式与源段不一致（源段 %s，拟输出 %s），禁止导出", p.sourceLabel(), n, want.Return, got)
 		}
 		return nil
 	}
@@ -265,7 +265,7 @@ func (v part) verifyModes(body string, emitted *State) error {
 		}
 		skipSetup()
 		if next > s.Last {
-			return fmt.Errorf("%s L%d 之前出现额外运动块，禁止导出", p.name, s.Last)
+			return fmt.Errorf("%s L%d 之前出现额外运动块，禁止导出", p.sourceLabel(), s.Last)
 		}
 		if err := check(next); err != nil {
 			return err
@@ -274,7 +274,7 @@ func (v part) verifyModes(body string, emitted *State) error {
 	}
 	skipSetup()
 	if next <= s.Last {
-		return fmt.Errorf("%s L%d 输出缺少原运动块，禁止导出", p.name, next)
+		return fmt.Errorf("%s L%d 输出缺少原运动块，禁止导出", p.sourceLabel(), next)
 	}
 	return check(s.Last)
 }
@@ -298,14 +298,14 @@ func compose(parts []part, o Options, program int) (string, *reviewBuilder, erro
 		}
 		b.eol = p.eol
 		from := b.text.Len()
-		fmt.Fprintf(&review, "\n%s  ·  %s  ·  段%02d  %s  L%d–%d\n", p.name, p.dialect, s.Number, s.ToolLabel(), s.First, s.Last)
+		fmt.Fprintf(&review, "\n%s  ·  %s  ·  段%02d  %s  L%d–%d\n", p.sourceLabel(), p.dialect, s.Number, s.ToolLabel(), s.First, s.Last)
 		var afterChange []string
 		if !adjacent(i - 1) {
 			// If the change is joined to the next executable line by a
 			// comment, use the same pre-change head as a standalone export.
 			// Spindle and other resume words cannot be moved before M06.
 			if s.insertError != "" && len(s.resume) > 0 {
-				return "", nil, fmt.Errorf("%s %s", p.name, s.insertError)
+				return "", nil, fmt.Errorf("%s %s", p.sourceLabel(), s.insertError)
 			}
 			if i > 0 && s.insertError == "" && p.plainChange(s.firstChange) {
 				afterChange = append(afterChange, s.head...)
@@ -348,7 +348,7 @@ func compose(parts []part, o Options, program int) (string, *reviewBuilder, erro
 			review.WriteString("连续原段，保留原始衔接\n")
 		}
 		review.WriteString("段首（含原有起刀行）\n")
-		review.source(v, b.text.String()[from:leadEnd])
+		review.source(v, s.First, b.text.String()[from:leadEnd])
 		appendTail := !adjacent(i+1) && tailFrom < 0
 		notice := s.repeated
 		if appendTail && s.lastRetract != 0 {
@@ -356,12 +356,12 @@ func compose(parts []part, o Options, program int) (string, *reviewBuilder, erro
 		}
 		if notice != 0 {
 			fmt.Fprintf(&review, "！原文已有回退，可能重复，全部保留，请核对原文 L%d\n", notice)
-			review.source(v, p.lines[notice-1].Raw+"\n")
+			review.source(v, notice, p.lines[notice-1].Raw+"\n")
 		}
 		if !adjacent(i + 1) {
 			if tailFrom >= 0 {
 				review.WriteString("安全尾（沿用原文，未重复追加）\n")
-				review.source(v, b.text.String()[tailFrom:])
+				review.source(v, s.tailLine, b.text.String()[tailFrom:])
 			} else {
 				tail := p.tail(s)
 				b.generated(tail)

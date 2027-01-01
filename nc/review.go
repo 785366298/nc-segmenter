@@ -9,9 +9,10 @@ import (
 // Only explicitly marked byte ranges come from NC. Everything between them
 // (including filenames, headings, warnings and M01 labels) is UTF-8.
 type sourceRange struct {
-	start, end     int
-	name, encoding string
-	number         int
+	start, end   int
+	program      *Program
+	number       int
+	commentDepth int
 }
 
 type reviewBuilder struct {
@@ -19,10 +20,13 @@ type reviewBuilder struct {
 	sources []sourceRange
 }
 
-func (b *reviewBuilder) source(v part, raw string) {
+func (b *reviewBuilder) source(v part, firstLine int, raw string) {
 	start := b.Len()
 	b.WriteString(raw)
-	b.sources = append(b.sources, sourceRange{start, b.Len(), v.p.name, v.p.encoding, v.s.Number})
+	b.sources = append(b.sources, sourceRange{
+		start: start, end: b.Len(), program: v.p, number: v.s.Number,
+		commentDepth: v.p.lines[firstLine-1].commentDepth,
+	})
 }
 
 func (b *reviewBuilder) appendSummary(summary *reviewBuilder) {
@@ -124,7 +128,7 @@ func (p *Program) renderSegment(number int, decode TextDecoder, b *strings.Build
 		l := p.lines[i]
 		text, err := renderLine(l, p.encoding, decode)
 		if err != nil {
-			return fmt.Errorf("%s  段%02d  L%d  %w", p.name, number, i+1, err)
+			return fmt.Errorf("%s  段%02d  L%d  %w", p.sourceLabel(), number, i+1, err)
 		}
 		if b != nil {
 			b.WriteString(text)
@@ -177,10 +181,13 @@ func (p *Preview) renderReview(render func(Line, string) (string, error)) (strin
 	for _, r := range p.sources {
 		b.WriteString(p.review[pos:r.start])
 		raw := p.review[r.start:r.end]
-		for _, l := range Parse([]byte(raw)) {
-			text, err := render(l, r.encoding)
+		// Framing edits and explicit N renumbering can shift words, but
+		// preserve the parentheses. Locate addresses in the actual excerpt
+		// with the same incoming depth used by the original line in detail.
+		for _, l := range parseLines(raw, r.commentDepth, false) {
+			text, err := render(l, r.program.encoding)
 			if err != nil {
-				return "", fmt.Errorf("%s  段%02d  预览摘要  %w", r.name, r.number, err)
+				return "", fmt.Errorf("%s  段%02d  预览摘要  %w", r.program.sourceLabel(), r.number, err)
 			}
 			b.WriteString(text)
 			b.WriteString(l.EOL)

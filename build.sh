@@ -33,7 +33,7 @@ printf 'Go toolchain: %s\n' "$go"
 "$go" test -count=1 ./...
 "$go" vet ./...
 GOOS=windows GOARCH=amd64 "$go" vet ./...
-release=release-v1.0.11
+release=release-v1.0.12
 mkdir -p "$release/samples"
 GOOS=windows GOARCH=amd64 "$go" build -trimpath -ldflags='-H=windowsgui -s -w -buildid=' \
     -o "$release/DaoXuTong.exe" ./cmd/daoxutong
@@ -43,7 +43,7 @@ samples=(fanuc_five.nc mitsubishi_five.nc fanuc_locked.nc mitsubishi_locked.nc c
 for file in "${samples[@]}"; do
     cp "samples/$file" "$release/samples/$file"
 done
-printf 'Release v1.0.11 complete\n'
+printf 'Release v1.0.12 complete\n'
 
 if [[ "$mode" == "--verify-clean" ]]; then
     clean=$(mktemp -d "$root/.cache/rebuild.XXXXXXXX")

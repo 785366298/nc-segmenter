@@ -23,9 +23,9 @@ type Line struct {
 	Comments        []string // complete display text on the closing line
 	Percent         bool
 	percentAt       int
+	commentDepth    int // nesting on entry to this physical line
 	openComment     bool
 	startedComment  bool // a top-level '(' on this line, even after a ')'
-	continues       bool
 	conditional     bool
 	invalidInteger  byte
 	toolWords       int
@@ -76,10 +76,14 @@ const bom = "\xef\xbb\xbf"
 // Parse does not use Scanner: neither the token size nor UTF-8 validity is
 // assumed. A terminal newline belongs to the last physical line.
 func Parse(data []byte) []Line {
-	s := string(data)
+	return parseLines(string(data), 0, true)
+}
+
+// A review excerpt can start inside nested parentheses. Only a complete
+// file may have a BOM at the start of the supplied bytes.
+func parseLines(s string, depth int, fileStart bool) []Line {
 	var lines []Line
 	var comment strings.Builder
-	depth := 0
 	for len(s) > 0 {
 		raw, eol := s, ""
 		if p := strings.IndexByte(s, '\n'); p >= 0 {
@@ -88,9 +92,9 @@ func Parse(data []byte) []Line {
 				raw, eol = raw[:p-1], "\r\n"
 			}
 		}
-		l := Line{Raw: raw, EOL: eol, Bad: strings.ContainsAny(raw, "\x00\r"), continues: depth > 0}
+		l := Line{Raw: raw, EOL: eol, Bad: strings.ContainsAny(raw, "\x00\r"), commentDepth: depth}
 		i := 0
-		if len(lines) == 0 && strings.HasPrefix(raw, bom) {
+		if fileStart && len(lines) == 0 && strings.HasPrefix(raw, bom) {
 			i = len(bom)
 		}
 		depth = lex(&l, i, depth, &comment)
@@ -151,7 +155,7 @@ func lex(l *Line, i, depth int, comment *strings.Builder) int {
 				return depth
 			}
 			text := s[start : i-1]
-			if l.continues && start == 0 {
+			if l.commentDepth > 0 && start == 0 {
 				appendCommentPart(comment, text)
 				text = comment.String()
 				comment.Reset()

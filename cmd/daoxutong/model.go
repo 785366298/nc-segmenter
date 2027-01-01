@@ -31,7 +31,7 @@ type model struct {
 func (m *model) reload(files []source, height string) error {
 	next := model{config: m.config, files: files, height: height}
 	for i, f := range files {
-		p, e := m.config.Analyze(f.path, f.data, f.dialect, height)
+		p, e := m.config.AnalyzeFile(i+1, f.path, f.data, f.dialect, height)
 		if e != nil {
 			return fmt.Errorf("%s\n%w", f.path, e)
 		}
@@ -71,14 +71,16 @@ func (m *model) selection(height string, checked func(int) bool) ([]nc.Selection
 
 func (m *model) showDetail(i int, convert convert936, edit readOnlyEdit) error {
 	r := &m.rows[i]
-	body, err := m.programs[r.file].DisplaySegment(r.card.Number, sourceDecoder(convert))
+	p := m.programs[r.file]
+	body, err := p.DisplaySegment(r.card.Number, sourceDecoder(convert))
 	if err == nil {
-		err = showText(m.detailHeader(i)+body, edit)
+		if err = showText(m.detailHeader(i)+body, edit); err != nil {
+			err = fmt.Errorf("文件 %02d  %s  段%02d（L%d–%d）  %w", r.file+1, p.Name(), r.card.Number, r.card.First, r.card.Last, err)
+		}
 	}
 	r.detailErr = err
 	if r.detailErr != nil {
-		r.detailErr = fmt.Errorf("%s  段%02d（L%d–%d）\r\n%w。\r\n无法完整显示详情，已阻止该段进入确认。",
-			m.files[r.file].path, r.card.Number, r.card.First, r.card.Last, r.detailErr)
+		r.detailErr = fmt.Errorf("%w。\r\n无法完整显示详情，已阻止该段进入确认。", r.detailErr)
 	}
 	return r.detailErr
 }

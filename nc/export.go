@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const Version = "v1.0.13"
+const Version = "v1.0.14"
 
 type Selection struct {
 	Program *Program

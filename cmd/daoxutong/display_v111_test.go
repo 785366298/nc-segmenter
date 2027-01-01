@@ -151,7 +151,7 @@ func verifyWrite(t *testing.T, plan *nc.Preview, ticket nc.Ticket, view string, 
 		t.Fatal(err)
 	}
 	normalize := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
-	if log.Version != "v1.0.13" || log.Risk != risk || normalize(log.Review) != normalize(view) {
+	if log.Version != "v1.0.14" || log.Risk != risk || normalize(log.Review) != normalize(view) {
 		t.Fatalf("record differs from EDIT: %s\n%q", raw, view)
 	}
 	summary, _ := plan.Review()

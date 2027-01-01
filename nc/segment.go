@@ -9,7 +9,7 @@ import (
 
 type Program struct {
 	name          string
-	fileNumber    int // one-based position in the original batch, before filtering
+	fileNumber    int // one-based position in the original batch, or zero until Prepare
 	dialect       Dialect
 	profile       profile
 	lines         []Line
@@ -319,11 +319,14 @@ func (cfg Config) Analyze(name string, data []byte, choice Dialect, safeZ string
 	return cfg.AnalyzeFile(0, name, data, choice, safeZ)
 }
 
-// AnalyzeFile keeps the one-based file number shown on the cards, even
-// when earlier files have no selected segments. Zero uses the one-based
-// input position in Prepare, as in Analyze. Prepare rejects collisions
-// between any of these numbers, including retained card numbers.
+// AnalyzeFile preserves a positive fileNumber from the original batch,
+// even when earlier files have no selected segments. Zero uses the one-based
+// input position in Prepare, as in Analyze. Negative numbers are rejected
+// before parsing. Prepare rejects duplicate final file numbers.
 func (cfg Config) AnalyzeFile(fileNumber int, name string, data []byte, choice Dialect, safeZ string) (*Program, error) {
+	if fileNumber < 0 {
+		return nil, fmt.Errorf("文件序号不能为负数（收到 %d）。0 表示自动编号，原文件序号从 1 开始", fileNumber)
+	}
 	p := &Program{name: filepath.Base(name), fileNumber: fileNumber, lines: Parse(data), eol: "\n", bom: strings.HasPrefix(string(data), bom)}
 	if len(p.lines) == 0 {
 		return nil, fmt.Errorf("空程序")

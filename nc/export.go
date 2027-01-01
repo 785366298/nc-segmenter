@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
-const Version = "v1.0.14"
+const Version = "v1.0.15"
 
 type Selection struct {
 	Program *Program
@@ -74,10 +75,10 @@ func (p *Preview) Review() (string, Ticket) {
 	return p.review, Ticket{plan: p}
 }
 
-// Resolve the whole batch before any diagnostic can name a source.
-// A retained card number may coincide with another input's auto number.
-func numberSelections(inputs []Selection) ([]Selection, error) {
-	result := make([]Selection, len(inputs))
+// Check the original pointers and resolve all numbers before copying any
+// program. A retained number may coincide with another input's auto number.
+func selectionNumbers(inputs []Selection) ([]int, error) {
+	result := make([]int, len(inputs))
 	selected := make(map[*Program]bool)
 	positions := make(map[int]int)
 	for i, sel := range inputs {
@@ -89,35 +90,65 @@ func numberSelections(inputs []Selection) ([]Selection, error) {
 			return nil, fmt.Errorf("同一程序请一次选完，按原序导出")
 		}
 		selected[p] = true
-		if p.fileNumber == 0 {
-			// Library callers may reuse an analysis in different batches.
-			// Number only this plan, after checking the original identity.
-			numbered := *p
-			numbered.fileNumber = i + 1
-			sel.Program = &numbered
+		n := p.fileNumber
+		if n == 0 {
+			n = i + 1
 		}
-		n := sel.Program.fileNumber
 		if first, ok := positions[n]; ok {
 			return nil, fmt.Errorf("第 %d 份和第 %d 份输入的文件序号冲突，均为文件 %02d。请为每份来源指定不同的序号", first, i+1, n)
 		}
 		positions[n] = i + 1
-		result[i] = sel
+		result[i] = n
 	}
 	return result, nil
 }
 
+// Copy once per source so adjacent parts and summary ranges share the same
+// plan-owned program. Raw bytes and line endings are immutable Go strings.
+func (p Program) copyForExport(fileNumber int) *Program {
+	p.fileNumber = fileNumber
+	p.profile.Features = slices.Clone(p.profile.Features)
+	p.profile.Rigid = slices.Clone(p.profile.Rigid)
+	p.profile.otherRigid = slices.Clone(p.profile.otherRigid)
+	p.profile.Head = slices.Clone(p.profile.Head)
+	p.profile.Resume = slices.Clone(p.profile.Resume)
+	p.profile.Tail = slices.Clone(p.profile.Tail)
+
+	p.lines = slices.Clone(p.lines)
+	for i := range p.lines {
+		l := &p.lines[i]
+		l.Words = slices.Clone(l.Words)
+		l.Comments = slices.Clone(l.Comments)
+	}
+	p.steps = slices.Clone(p.steps)
+	for i := range p.steps {
+		p.steps[i].issues = slices.Clone(p.steps[i].issues)
+	}
+	p.segments = slices.Clone(p.segments)
+	for i := range p.segments {
+		s := &p.segments[i]
+		s.Issues = slices.Clone(s.Issues)
+		s.head = slices.Clone(s.head)
+		s.resume = slices.Clone(s.resume)
+	}
+	return &p
+}
+
+// Prepare snapshots each selected Program, whether automatically numbered
+// or explicitly numbered. After it returns, callers may reuse the programs
+// and selection slices without affecting review, confirmation or output.
 func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	if o.ProgramNumber < 1 || o.ProgramNumber > 9999 {
 		return nil, fmt.Errorf("O 号须为 1–9999")
 	}
-	numbered, err := numberSelections(inputs)
+	numbers, err := selectionNumbers(inputs)
 	if err != nil {
 		return nil, err
 	}
 	var all []part
 	encoding := ""
-	for _, sel := range numbered {
-		p := sel.Program
+	for i, sel := range inputs {
+		p := sel.Program.copyForExport(numbers[i])
 		if p.structural != "" {
 			return nil, fmt.Errorf("%s %s", p.sourceLabel(), p.structural)
 		}

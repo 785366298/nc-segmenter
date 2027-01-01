@@ -43,12 +43,9 @@ func (b *reviewBuilder) appendSummary(summary *reviewBuilder) {
 // encoding means ASCII. CP936 conversion is supplied by the platform.
 type TextDecoder func(raw, encoding string) (string, error)
 
-// Raw review can validate the byte structure without a code page table.
+// Raw review can validate GBK byte structure without a code page table.
 // The UI additionally requires the system converter to map every character.
 func checkRawLine(raw, encoding string) (string, error) {
-	if strings.IndexByte(raw, 0) >= 0 {
-		return "", fmt.Errorf("含 NUL 字节（0x00），无法完整显示")
-	}
 	if encoding == "GBK" {
 		for i := 0; i < len(raw); i++ {
 			if raw[i] <= 0x80 {
@@ -95,6 +92,10 @@ func (l Line) protectAddresses() string {
 }
 
 func renderLine(l Line, encoding string, decode TextDecoder) (string, error) {
+	// Both review paths must reject NUL even if a supplied decoder accepts it.
+	if strings.IndexByte(l.Raw, 0) >= 0 {
+		return "", fmt.Errorf("含 NUL 字节（0x00），无法完整显示")
+	}
 	text, err := decode(l.Raw, encoding)
 	if err != nil || encoding != "GBK" {
 		return text, err

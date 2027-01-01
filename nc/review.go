@@ -139,7 +139,7 @@ func (p *Program) renderSegment(number int, decode TextDecoder, b *strings.Build
 	return nil
 }
 
-func (p *Preview) checkSources(decode TextDecoder) error {
+func (p *exportPlan) checkSources(decode TextDecoder) error {
 	for _, v := range p.selected {
 		if err := v.p.renderSegment(v.s.Number, decode, nil); err != nil {
 			return err
@@ -150,33 +150,51 @@ func (p *Preview) checkSources(decode TextDecoder) error {
 
 // ReviewForDisplay issues a ticket only after the selected originals,
 // complete proposed files, summary and final display have all succeeded.
+// Starting a display attempt revokes prior tickets across all copies, even
+// if the attempt fails. Only another successful display can restore access.
 func (p *Preview) ReviewForDisplay(decode TextDecoder, show func(string) error) (Ticket, error) {
-	p.attempt++
-	attempt := p.attempt
-	if p.used || decode == nil || show == nil {
+	if p == nil || p.exportPlan == nil {
+		return Ticket{}, fmt.Errorf("缺少导出计划")
+	}
+	// Caller callbacks can replace *p or start another review. Keep every
+	// stage on the same plan, and recheck the binding before and after show.
+	plan := p.exportPlan
+	previous := plan.active.Load()
+	attempt := &reviewAttempt{display: true}
+	if previous == nil || !plan.active.CompareAndSwap(previous, attempt) {
+		return Ticket{}, fmt.Errorf("预览已失效或已提交")
+	}
+	if decode == nil || show == nil {
 		return Ticket{}, fmt.Errorf("预览已提交或缺少显示检查")
 	}
-	if err := p.checkSources(decode); err != nil {
+	if err := plan.checkSources(decode); err != nil {
 		return Ticket{}, err
 	}
-	for _, out := range p.outputs {
-		if _, err := decode(out.Content, p.OutputEncoding(out.Name)); err != nil {
+	for _, out := range plan.outputs {
+		if _, err := decode(out.Content, plan.enc[out.Name]); err != nil {
 			return Ticket{}, fmt.Errorf("%s  拟输出正文  %w", out.Name, err)
 		}
 	}
-	text, err := p.renderReview(func(l Line, encoding string) (string, error) {
+	text, err := plan.renderReview(func(l Line, encoding string) (string, error) {
 		return renderLine(l, encoding, decode)
 	})
 	if err != nil {
 		return Ticket{}, err
 	}
+	ticket := Ticket{preview: p, plan: plan, attempt: attempt, displayed: text}
+	if !ticket.current() {
+		return Ticket{}, fmt.Errorf("预览已变更，请重新预览并确认")
+	}
 	if err := show(text); err != nil {
 		return Ticket{}, err
 	}
-	return Ticket{plan: p, displayed: text, attempt: attempt}, nil
+	if !ticket.current() {
+		return Ticket{}, fmt.Errorf("预览已变更，请重新预览并确认")
+	}
+	return ticket, nil
 }
 
-func (p *Preview) renderReview(render func(Line, string) (string, error)) (string, error) {
+func (p *exportPlan) renderReview(render func(Line, string) (string, error)) (string, error) {
 	var b strings.Builder
 	pos := 0
 	for _, r := range p.sources {

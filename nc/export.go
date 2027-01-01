@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
-const Version = "v1.0.15"
+const Version = "v1.0.16"
 
 type Selection struct {
 	Program *Program
@@ -22,7 +23,15 @@ type Options struct {
 	ProgramNumber                 int
 }
 type Output struct{ Name, Content string }
-type Preview struct {
+
+// Preview refers to one plan created by Prepare. Value copies share all
+// revocations and the single submission. Replacing a Preview with a different
+// plan requires reviewing and confirming that plan with its own ticket.
+type Preview struct{ *exportPlan }
+
+// The unexported plan owns both the immutable output and its authorization.
+// Copying a Preview cannot copy or roll back this state.
+type exportPlan struct {
 	dir      string
 	outputs  []Output
 	enc      map[string]string
@@ -31,25 +40,40 @@ type Preview struct {
 	sources  []sourceRange
 	selected []part
 	audit    string
-	used     bool
-	attempt  uint64
-}
-type Ticket struct {
-	plan      *Preview
-	displayed string // UTF-8 text bound to this successful review
-	attempt   uint64
+	active   atomic.Pointer[reviewAttempt] // raw initially, fresh on each display, nil once submitted
 }
 
-func (p *Preview) Risky() bool       { return p.risky }
-func (p *Preview) Outputs() []Output { return append([]Output(nil), p.outputs...) }
+type reviewAttempt struct{ display bool }
+
+// Ticket binds a successful review to both the receiving Preview and the
+// specific plan it held at review time. Its zero value cannot authorize writes.
+type Ticket struct {
+	preview   *Preview
+	plan      *exportPlan
+	attempt   *reviewAttempt
+	displayed string // UTF-8 text bound to this successful review
+}
+
+func (t Ticket) current() bool {
+	return t.preview != nil && t.plan != nil && t.preview.exportPlan == t.plan &&
+		t.attempt != nil && t.plan.active.Load() == t.attempt
+}
+
+func (p *Preview) Risky() bool { return p != nil && p.exportPlan != nil && p.risky }
+func (p *Preview) Outputs() []Output {
+	if p == nil || p.exportPlan == nil {
+		return nil
+	}
+	return slices.Clone(p.outputs)
+}
 func (p *Preview) OutputEncoding(name string) string {
-	if p == nil {
+	if p == nil || p.exportPlan == nil {
 		return ""
 	}
 	return p.enc[name]
 }
 func (p *Preview) DisplayEncoding() string {
-	if p == nil || len(p.enc) == 0 {
+	if p == nil || p.exportPlan == nil || len(p.enc) == 0 {
 		return ""
 	}
 	encoding, first := "", true
@@ -69,10 +93,15 @@ func (p *Preview) DisplayEncoding() string {
 // Once display verification starts, only ReviewForDisplay can authorize
 // this plan. In particular the raw API cannot bypass a failed display.
 func (p *Preview) Review() (string, Ticket) {
-	if p.attempt != 0 || p.used || p.checkSources(checkRawLine) != nil {
-		return p.review, Ticket{}
+	if p == nil || p.exportPlan == nil {
+		return "", Ticket{}
 	}
-	return p.review, Ticket{plan: p}
+	plan := p.exportPlan
+	attempt := plan.active.Load()
+	if attempt == nil || attempt.display || plan.checkSources(checkRawLine) != nil {
+		return plan.review, Ticket{}
+	}
+	return plan.review, Ticket{preview: p, plan: plan, attempt: attempt}
 }
 
 // Check the original pointers and resolve all numbers before copying any
@@ -204,7 +233,7 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("输出目录无效")
 	}
-	plan := &Preview{dir: path, enc: make(map[string]string), selected: all}
+	plan := &exportPlan{dir: path, enc: make(map[string]string), selected: all}
 	var review reviewBuilder
 	fmt.Fprintf(&review, "输出目录  %s\n请逐段核对安全高度、工件坐标、刀补与启动指令。写入前须确认。\n", path)
 	for _, v := range all[1:] {
@@ -277,20 +306,25 @@ func Prepare(dir string, inputs []Selection, o Options) (*Preview, error) {
 	}
 	fmt.Fprintf(&review, "\n确认记录  %s\n", plan.audit)
 	plan.review, plan.sources = review.String(), review.sources
-	return plan, nil
+	plan.active.Store(&reviewAttempt{})
+	return &Preview{plan}, nil
 }
 
-// Write never opens an existing file for writing. If a name was taken after
-// preview, fail rather than silently changing the reviewed destination.
+// Write accepts only the reviewed plan and attempt. A replaced Preview or
+// revoked ticket is rejected before any file is created. Write never opens
+// an existing file for writing or changes the reviewed destination.
 func (t Ticket) Write(confirm, acceptRisk bool) ([]string, error) {
 	p := t.plan
-	if p == nil || p.used || t.attempt != p.attempt || !confirm || len(p.outputs) == 0 {
+	if !confirm || !t.current() || len(p.outputs) == 0 {
 		return nil, fmt.Errorf("须预览并确认，且不得重复提交")
 	}
 	if p.risky && !acceptRisk {
 		return nil, fmt.Errorf("标红段未单独确认，已阻止导出")
 	}
-	p.used = true
+	// Claim exactly this attempt before starting I/O, even across value copies.
+	if !p.active.CompareAndSwap(t.attempt, nil) {
+		return nil, fmt.Errorf("预览已失效或已提交")
+	}
 	hashes := map[string]string{}
 	for _, out := range p.outputs {
 		hashes[out.Name] = fmt.Sprintf("%x", sha256.Sum256([]byte(out.Content)))
